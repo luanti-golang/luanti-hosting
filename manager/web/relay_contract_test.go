@@ -4,9 +4,12 @@ import (
 	"context"
 	"net"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/luanti-hosting/luanti-hosting/agent"
+	"github.com/luanti-hosting/luanti-hosting/agent/tunnel"
 	"github.com/luanti-hosting/luanti-hosting/manager/core"
 	"github.com/luanti-hosting/luanti-hosting/manager/testutil"
 	"github.com/luanti-hosting/luanti-hosting/manager/types"
@@ -96,4 +99,61 @@ func TestRelayContract(t *testing.T) {
 		require.NoError(t, err)
 		return cur.LastSeen > 0
 	})
+}
+
+// TestRelayedNodeContract runs the manager, a real relay and a real agent:
+// the agent's certificate reaches the relay through the manager, the tunnel
+// comes up and the relay's report marks the node connected.
+func TestRelayedNodeContract(t *testing.T) {
+	repos := testutil.SetupRepos(t)
+	api := web.NewApi(repos, testConfig(), "test")
+	srv := httptest.NewServer(api.Router(nil))
+	defer srv.Close()
+
+	ln, err := net.Listen("tcp", ":0")
+	require.NoError(t, err)
+	tunnelPort := ln.Addr().(*net.TCPAddr).Port
+	ln.Close()
+	uc, err := net.ListenUDP("udp", &net.UDPAddr{})
+	require.NoError(t, err)
+	gamePort := uc.LocalAddr().(*net.UDPAddr).Port
+	uc.Close()
+
+	c := api.Core()
+	rl, relayToken, err := c.CreateRelay(&core.RelaySettings{
+		Name: "r", PortRangeStart: gamePort, PortRangeEnd: gamePort, TunnelPort: tunnelPort,
+	}, "admin")
+	require.NoError(t, err)
+	node, agentToken, err := c.CreateNode(&core.NodeSettings{Name: "behind", MaxServers: 5, PortRangeStart: 30000, PortRangeEnd: 30099}, "admin")
+	require.NoError(t, err)
+	_, err = c.AssignNodeRelay(node.ID, rl.ID, "admin")
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		assert.NoError(t, relay.New(&relay.Config{
+			ManagerURL: srv.URL, RelayID: rl.ID, RelayToken: relayToken, DataDir: t.TempDir(),
+			TunnelPort: tunnelPort, HTTPListen: "127.0.0.1:0", TraefikListen: "127.0.0.1:0",
+			PollInterval: 20 * time.Millisecond, HeartbeatInterval: 20 * time.Millisecond,
+		}, "1.0").Run(ctx))
+	})
+	wg.Go(func() {
+		assert.NoError(t, agent.New(&agent.Config{
+			ManagerURL: srv.URL, AgentID: node.ID, AgentToken: agentToken, DataDir: t.TempDir(),
+			TunnelTargetHost: "127.0.0.1",
+			TunnelTimings: func(tc *tunnel.Client) {
+				tc.MinBackoff = 20 * time.Millisecond
+				tc.MaxBackoff = 50 * time.Millisecond
+			},
+			PollInterval: 20 * time.Millisecond, HeartbeatInterval: 20 * time.Millisecond,
+		}, "1.0", &contractDocker{}).Run(ctx))
+	})
+	defer func() { cancel(); wg.Wait() }()
+
+	assert.Eventually(t, func() bool {
+		n, err := repos.NodeRepo.GetByID(node.ID)
+		require.NoError(t, err)
+		return n.TunnelConnected && n.TunnelSince > 0 && n.TunnelCertFingerprint != ""
+	}, 10*time.Second, 20*time.Millisecond)
 }

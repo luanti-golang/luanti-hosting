@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -15,7 +16,10 @@ import (
 	"github.com/luanti-hosting/luanti-hosting/agent"
 	"github.com/luanti-hosting/luanti-hosting/agent/docker"
 	"github.com/luanti-hosting/luanti-hosting/agent/reconcile"
+	"github.com/luanti-hosting/luanti-hosting/agent/tunnel"
 	"github.com/luanti-hosting/luanti-hosting/agentapi"
+	relaytunnel "github.com/luanti-hosting/luanti-hosting/relay/tunnel"
+	"github.com/luanti-hosting/luanti-hosting/tunnelproto"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -267,4 +271,71 @@ func TestAgentReconcilesAndReports(t *testing.T) {
 		return st.RevisionApplied == 6 && st.Servers[0].State == agentapi.ServerRemoved
 	}, 5*time.Second, 10*time.Millisecond)
 	assert.False(t, d.running(reconcile.UIName(id)))
+}
+
+func TestAgentRelayedMode(t *testing.T) {
+	m := &fakeManager{}
+	srv := httptest.NewServer(m)
+	defer srv.Close()
+	dir := t.TempDir()
+	cfg := testConfig(srv.URL, dir, "tok")
+	cfg.TunnelTargetHost = "127.0.0.1"
+	cfg.TunnelTimings = func(c *tunnel.Client) {
+		c.MinBackoff = 20 * time.Millisecond
+		c.MaxBackoff = 50 * time.Millisecond
+	}
+	keyPath := agent.TunnelKeyPath(dir)
+
+	// direct: no certificate, nothing reported
+	runUntil(t, agent.New(cfg, "1.0", &fakeDocker{}), func() bool { return m.heartbeats.Load() >= 2 })
+	hb := m.lastHeartbeat.Load()
+	assert.Empty(t, hb.TunnelCertFingerprint)
+	assert.Nil(t, hb.Tunnel)
+	assert.NoFileExists(t, keyPath)
+
+	// a relay whose tunnel endpoint runs, but does not know the node yet
+	relayCert, err := tunnelproto.GenerateCert("relay")
+	require.NoError(t, err)
+	rs := relaytunnel.New(relayCert, nil)
+	require.NoError(t, rs.Listen(0))
+	defer rs.Close()
+	m.desired.Store(&agentapi.DesiredState{Revision: 2, Servers: []agentapi.DesiredServer{}, Relay: &agentapi.DesiredRelay{
+		Endpoint:        "127.0.0.1:" + strconv.Itoa(rs.Port()),
+		CertFingerprint: tunnelproto.Fingerprint(relayCert.Certificate[0]),
+	}})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error)
+	go func() { done <- agent.New(cfg, "1.0", &fakeDocker{}).Run(ctx) }()
+
+	// the agent creates its certificate and reports it, not connected yet
+	var fp string
+	require.Eventually(t, func() bool {
+		hb := m.lastHeartbeat.Load()
+		fp = hb.TunnelCertFingerprint
+		return fp != "" && hb.Tunnel != nil
+	}, 5*time.Second, 10*time.Millisecond)
+	assert.FileExists(t, keyPath)
+	assert.False(t, m.lastHeartbeat.Load().Tunnel.Connected)
+
+	// the manager passes the fingerprint on to the relay: the tunnel comes up
+	rs.SetNodes([]agentapi.RelayNode{{NodeID: "node-1", CertFingerprint: fp}})
+	require.Eventually(t, func() bool {
+		hb := m.lastHeartbeat.Load()
+		return hb.Tunnel != nil && hb.Tunnel.Connected && hb.Tunnel.Since > 0
+	}, 5*time.Second, 10*time.Millisecond)
+	assert.True(t, rs.Status()[0].Connected)
+
+	// back to direct: the tunnel closes; the certificate stays
+	m.desired.Store(&agentapi.DesiredState{Revision: 3, Servers: []agentapi.DesiredServer{}})
+	require.Eventually(t, func() bool { return !rs.Status()[0].Connected }, 5*time.Second, 10*time.Millisecond)
+	cancel()
+	require.NoError(t, <-done)
+
+	// after a restart the same fingerprint is reported right away, even direct
+	m.lastHeartbeat.Store(&agentapi.HeartbeatRequest{})
+	runUntil(t, agent.New(cfg, "1.0", &fakeDocker{}), func() bool {
+		hb := m.lastHeartbeat.Load()
+		return hb.TunnelCertFingerprint == fp
+	})
 }

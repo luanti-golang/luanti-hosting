@@ -24,6 +24,12 @@ func credentialsPath(dataDir string) string {
 	return filepath.Join(dataDir, "agent", "credentials.json")
 }
 
+// TunnelKeyPath is the agent's tunnel key and certificate, created once the
+// node is put behind a relay.
+func TunnelKeyPath(dataDir string) string {
+	return filepath.Join(dataDir, "agent", "tunnel.key")
+}
+
 func tokenFingerprint(token string) string {
 	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])

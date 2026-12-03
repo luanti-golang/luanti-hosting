@@ -83,7 +83,7 @@ Patterns carried over from mt-hosting-manager:
 - Runs in a docker container with these mounts:
   - `/var/run/docker.sock`
   - `/data:/data` (same path inside and out)
-- Env vars: `MANAGER_URL`, `AGENT_ID`, `AGENT_TOKEN`, `DATA_DIR=/data`, plus optional `PUBLIC_IPV4` and `PUBLIC_IPV6` overrides.
+- Env vars: `MANAGER_URL`, `AGENT_ID`, `AGENT_TOKEN`, `DATA_DIR=/data`, plus optional `PUBLIC_IPV4` and `PUBLIC_IPV6` overrides and `TUNNEL_TARGET_HOST` (where relayed traffic goes, default `host.docker.internal`).
 - Uses the docker SDK (`github.com/moby/moby/client`, the successor of `github.com/docker/docker/client`), not the compose CLI, so there is no extra binary and it gets structured errors.
 - On first start it calls **register**, then runs two loops:
   - a heartbeat every 15s that reports versions, IPs, free disk, and the containers it manages
@@ -116,7 +116,7 @@ Patterns carried over from mt-hosting-manager:
 - **Relayed mode** (only when the desired state carries a `relay` block, see §4a):
   - no extra privileges and no host networking: the agent only opens outbound connections, which works behind NAT
   - the install command always adds `--add-host host.docker.internal:host-gateway`, so the agent can reach the ports mtui and the engine publish on the host
-  - on first use the agent generates a self-signed tunnel certificate (ECDSA P-256), keeps the key in `/data/agent/tunnel.key`, and reports only the certificate's SHA-256 fingerprint in the heartbeat. The manager passes the fingerprint on to the relay.
+  - on first use the agent generates a self-signed tunnel certificate (ECDSA P-256), keeps key and certificate in `/data/agent/tunnel.key`, and reports only the certificate's SHA-256 fingerprint in the heartbeat (also after a restart while direct, once the file exists). The manager passes the fingerprint on to the relay.
   - it dials the relay's tunnel endpoint (`TCP` and `UDP` on the same port, e.g. 7400) over **TLS 1.3 with mutual authentication**: it presents its own certificate and accepts the relay only if the relay's certificate matches the fingerprint from the desired state. It keeps the connection open and reconnects with backoff.
   - **HTTP:** the relay opens a yamux stream per upstream connection, with a header naming the server (`version(1) kind(1) len(1) server_id`). The agent looks the port up in its own desired state, answers with one result byte (OK, unknown server, dial failed) and then pipes the stream to `host.docker.internal:{port}` (TCP, mtui) without looking at the HTTP inside.
   - **UDP:** datagrams arrive on the agent's UDP channel with a `{server, session}` header. The agent keeps one local UDP socket per session, sends the payload to `host.docker.internal:{port}` (the engine), and sends replies back with the same header. Sessions expire after 120s without traffic.
@@ -289,7 +289,7 @@ Patterns carried over from mt-hosting-manager:
 **After the MVP: relays**
 8. [x] **Manager:** relay table and migration, admin-only relay CRUD and registration (`/api/admin/relays`), relay API, relay port allocation, node assignment, the generated compose file, DNS for relayed servers, admin UI pages.
 9. [x] **Relay v1:** register, heartbeat, tunnel certificate, TLS tunnel server, UDP channel with MAC, UDP listeners and sessions, plain HTTP reverse proxy over the tunnel, Traefik HTTP-provider endpoint, status reporting.
-10. [ ] **Agent relayed mode:** tunnel certificate, mutual-TLS tunnel client (HTTP streams and UDP sessions), reconnect with backoff, `host-gateway` in the install command.
+10. [x] **Agent relayed mode:** tunnel certificate, mutual-TLS tunnel client (HTTP streams and UDP sessions), reconnect with backoff, `host-gateway` in the install command.
 
 **After the relays: Postgres storage and backups** (§10)
 

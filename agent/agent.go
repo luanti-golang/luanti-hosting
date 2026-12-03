@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"sync"
 	"syscall"
 	"time"
@@ -16,7 +17,9 @@ import (
 	"github.com/luanti-hosting/luanti-hosting/agent/client"
 	"github.com/luanti-hosting/luanti-hosting/agent/docker"
 	"github.com/luanti-hosting/luanti-hosting/agent/reconcile"
+	"github.com/luanti-hosting/luanti-hosting/agent/tunnel"
 	"github.com/luanti-hosting/luanti-hosting/agentapi"
+	"github.com/luanti-hosting/luanti-hosting/tunnelproto"
 	"github.com/sirupsen/logrus"
 )
 
@@ -42,8 +45,10 @@ type Agent struct {
 
 	reconciler *reconcile.Reconciler
 
-	mu       sync.Mutex
-	revision int64 // last desired revision the manager announced
+	mu          sync.Mutex
+	revision    int64          // last desired revision the manager announced
+	fingerprint string         // of the tunnel certificate, once there is one
+	tunnel      *tunnel.Client // once the node was relayed
 
 	trigger chan struct{} // wakes the reconcile loop early
 
@@ -78,6 +83,18 @@ func (a *Agent) Run(ctx context.Context) error {
 		return err
 	}
 	a.api.SetCredentials(creds.AgentID, creds.Secret)
+
+	// a certificate from an earlier relay assignment is reported right away
+	if _, err := os.Stat(TunnelKeyPath(a.cfg.DataDir)); err == nil {
+		if err = a.ensureTunnel(); err != nil {
+			logrus.WithError(err).Error("loading the tunnel certificate failed")
+		}
+	}
+	defer func() {
+		if t := a.tunnelClient(); t != nil {
+			t.Close()
+		}
+	}()
 
 	var wg sync.WaitGroup
 	wg.Go(func() { a.heartbeatLoop(ctx) })
@@ -173,13 +190,21 @@ func (a *Agent) heartbeat(ctx context.Context) error {
 	if containers == nil {
 		containers = []agentapi.ManagedContainer{}
 	}
-	resp, err := a.api.Heartbeat(ctx, &agentapi.HeartbeatRequest{
+	req := &agentapi.HeartbeatRequest{
 		AgentVersion: a.version,
 		IPv4:         a.cfg.PublicIPv4,
 		IPv6:         a.cfg.PublicIPv6,
 		DiskFree:     diskFree(a.cfg.DataDir),
 		Containers:   containers,
-	})
+	}
+	a.mu.Lock()
+	req.TunnelCertFingerprint = a.fingerprint
+	t := a.tunnel
+	a.mu.Unlock()
+	if t != nil {
+		req.Tunnel = t.Info()
+	}
+	resp, err := a.api.Heartbeat(ctx, req)
 	if err != nil {
 		return err
 	}
@@ -236,12 +261,69 @@ func (a *Agent) reconcile(ctx context.Context) error {
 		logrus.WithFields(logrus.Fields{"revision": ds.Revision, "servers": len(ds.Servers)}).Info("applying desired state")
 	}
 	a.desired = ds
+	a.applyTunnel(ds)
 
 	report := a.reconciler.Apply(ctx, ds)
 	if report == nil { // interrupted
 		return ctx.Err()
 	}
 	return a.sendStatus(ctx, report)
+}
+
+// applyTunnel keeps the relay tunnel in line with the desired state. The
+// certificate is created when the node is first relayed; the heartbeat then
+// brings its fingerprint to the manager, which passes it on to the relay.
+func (a *Agent) applyTunnel(ds *agentapi.DesiredState) {
+	t := a.tunnelClient()
+	if ds.Relay == nil {
+		if t != nil {
+			t.Apply(nil, nil)
+		}
+		return
+	}
+	if t == nil {
+		if err := a.ensureTunnel(); err != nil {
+			logrus.WithError(err).Error("creating the tunnel certificate failed")
+			return
+		}
+		t = a.tunnelClient()
+	}
+	ports := map[string]int{}
+	for _, s := range ds.Servers {
+		if s.State == agentapi.ServerPresent {
+			ports[s.ID] = s.Port
+		}
+	}
+	t.Apply(ds.Relay, ports)
+}
+
+// ensureTunnel loads or creates the tunnel certificate and the client.
+func (a *Agent) ensureTunnel() error {
+	if a.tunnelClient() != nil {
+		return nil
+	}
+	cert, fp, err := tunnelproto.LoadOrCreateCert(TunnelKeyPath(a.cfg.DataDir), "luanti-hosting-agent "+a.cfg.AgentID)
+	if err != nil {
+		return err
+	}
+	if a.cfg.TunnelTargetHost == "" {
+		return errors.New("no tunnel target host configured")
+	}
+	c := tunnel.New(cert, a.cfg.TunnelTargetHost)
+	if a.cfg.TunnelTimings != nil {
+		a.cfg.TunnelTimings(c)
+	}
+	a.mu.Lock()
+	a.fingerprint, a.tunnel = fp, c
+	a.mu.Unlock()
+	logrus.WithField("fingerprint", fp).Info("tunnel certificate loaded")
+	return nil
+}
+
+func (a *Agent) tunnelClient() *tunnel.Client {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.tunnel
 }
 
 // sendStatus reports when the report differs from the last one sent, or

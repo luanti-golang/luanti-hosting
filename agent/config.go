@@ -4,6 +4,8 @@ import (
 	"errors"
 	"os"
 	"time"
+
+	"github.com/luanti-hosting/luanti-hosting/agent/tunnel"
 )
 
 type Config struct {
@@ -22,6 +24,12 @@ type Config struct {
 	MtuiFeatures  string // ENABLE_FEATURES passed to mtui
 	ProvisionGame string // PROVISION_GAME passed to mtui: git url of the game it installs
 
+	// TunnelTargetHost is where relayed traffic goes: the host's published
+	// engine and mtui ports, reached through --add-host host.docker.internal:host-gateway.
+	TunnelTargetHost string
+	// TunnelTimings adjusts the tunnel client's timings; for tests.
+	TunnelTimings func(*tunnel.Client)
+
 	// Proxy holds the host's proxy variables (http_proxy, HTTPS_PROXY, ...),
 	// passed on to the containers the agent starts.
 	Proxy map[string]string
@@ -38,6 +46,8 @@ var ProxyVars = []string{
 const (
 	DefaultMtuiFeatures  = "api,shell,luashell,minetest_config,modmanagement,signup,chat,minetest_web"
 	DefaultProvisionGame = "https://github.com/luanti-org/minetest_game"
+	// DefaultTunnelTargetHost needs the install command's --add-host.
+	DefaultTunnelTargetHost = "host.docker.internal"
 )
 
 func ConfigFromEnv() (*Config, error) {
@@ -54,6 +64,7 @@ func ConfigFromEnv() (*Config, error) {
 		UIImage:           envOr("UI_IMAGE", "ghcr.io/luanti-golang/mtui"),
 		MtuiFeatures:      envOr("MTUI_FEATURES", DefaultMtuiFeatures),
 		ProvisionGame:     envOr("PROVISION_GAME", DefaultProvisionGame),
+		TunnelTargetHost:  envOr("TUNNEL_TARGET_HOST", DefaultTunnelTargetHost),
 		Proxy:             map[string]string{},
 	}
 	for _, k := range ProxyVars {

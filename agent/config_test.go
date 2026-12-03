@@ -27,3 +27,20 @@ func TestConfigFromEnvMissing(t *testing.T) {
 	assert.ErrorContains(t, err, "MANAGER_URL")
 	assert.ErrorContains(t, err, "AGENT_ID")
 }
+
+func TestConfigFromEnvProxy(t *testing.T) {
+	t.Setenv("MANAGER_URL", "https://hosting.example")
+	t.Setenv("AGENT_ID", "abc")
+	for _, k := range agent.ProxyVars {
+		t.Setenv(k, "")
+	}
+	t.Setenv("https_proxy", "http://proxy:3128")
+	t.Setenv("HTTP_PROXY", "http://proxy:3128")
+
+	cfg, err := agent.ConfigFromEnv()
+	assert.NoError(t, err)
+	assert.Equal(t, map[string]string{
+		"https_proxy": "http://proxy:3128",
+		"HTTP_PROXY":  "http://proxy:3128",
+	}, cfg.Proxy)
+}

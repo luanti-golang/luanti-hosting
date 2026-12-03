@@ -256,7 +256,7 @@ Patterns carried over from mt-hosting-manager:
   - OAuth: `GITHUB_CLIENTID/SECRET`, `DISCORD_CLIENTID/SECRET`, `CDB_CLIENTID/SECRET`
   - DNS: `DNS_PROVIDER` (hetzner|none), `HETZNER_DNS_TOKEN`, `HETZNER_ZONE_NAME`, `SERVER_DOMAIN_SUFFIX` (e.g. `.luanti.example`)
   - `AGENT_IMAGE`, `RELAY_IMAGE`, `ACME_EMAIL` (default for the generated relay compose file), the standard `PG*` vars, `LOGLEVEL`
-- **Agent:** `MANAGER_URL`, `AGENT_ID`, `AGENT_TOKEN`, `DATA_DIR`, `PUBLIC_IPV4/6`, `POLL_INTERVAL`, `LOGLEVEL`, `ENGINE_IMAGE` / `UI_IMAGE` (repositories, default `ghcr.io/luanti-org/luanti` / `ghcr.io/minetest-go/mtui`), `MTUI_FEATURES`
+- **Agent:** `MANAGER_URL`, `AGENT_ID`, `AGENT_TOKEN`, `DATA_DIR`, `PUBLIC_IPV4/6`, `POLL_INTERVAL`, `LOGLEVEL`, `ENGINE_IMAGE` / `UI_IMAGE` (repositories, default `ghcr.io/luanti-org/luanti` / `ghcr.io/minetest-go/mtui`), `MTUI_FEATURES`, and the proxy vars `http_proxy` / `https_proxy` / `no_proxy` (lower and upper case), which the agent passes on to the engine and mtui containers; the engine also gets `mtui-{shortid}` appended to `no_proxy` so its mod reaches mtui directly
 - **Relay:** `MANAGER_URL`, `RELAY_ID`, `RELAY_TOKEN`, `DATA_DIR`, `PUBLIC_IPV4/6`, `TUNNEL_PORT`, `POLL_INTERVAL`, `LOGLEVEL`. Traefik is configured by flags in the generated compose file (§4a).
 
 ## 7. Frontend pages (MVP)

@@ -271,3 +271,43 @@ func TestInvalidID(t *testing.T) {
 	assert.Equal(t, agentapi.ServerError, st.State)
 	assert.Empty(t, f.takeLog())
 }
+
+func TestProxyEnv(t *testing.T) {
+	dir := t.TempDir()
+	f := newFake()
+	r := reconcile.New(&reconcile.Config{
+		DataDir: dir, EngineImage: "luanti", UIImage: "mtui",
+		Proxy: map[string]string{
+			"http_proxy":  "http://proxy:3128",
+			"HTTPS_PROXY": "http://proxy:3128",
+			"no_proxy":    "localhost,.internal",
+		},
+	}, f)
+	installGame(t, dir)
+	r.Apply(context.Background(), desired("5.12.0"))
+
+	ui := f.specs[uiName]
+	assert.Contains(t, ui.Env, "http_proxy=http://proxy:3128")
+	assert.Contains(t, ui.Env, "HTTPS_PROXY=http://proxy:3128")
+	assert.Contains(t, ui.Env, "no_proxy=localhost,.internal")
+	assert.Contains(t, ui.Env, "API_KEY=modkey")
+
+	// the engine reaches mtui directly
+	engine := f.specs[engineName]
+	assert.Equal(t, []string{
+		"HTTPS_PROXY=http://proxy:3128",
+		"NO_PROXY=" + uiName,
+		"http_proxy=http://proxy:3128",
+		"no_proxy=localhost,.internal," + uiName,
+	}, engine.Env)
+}
+
+func TestNoProxyEnv(t *testing.T) {
+	r, f, dir := setup(t)
+	installGame(t, dir)
+	r.Apply(context.Background(), desired("5.12.0"))
+	assert.Empty(t, f.specs[engineName].Env)
+	for _, e := range f.specs[uiName].Env {
+		assert.NotContains(t, strings.ToLower(e), "proxy")
+	}
+}

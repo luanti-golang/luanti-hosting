@@ -65,6 +65,7 @@ func New(cfg *Config, version string, d Docker) *Agent {
 			EngineImage:  cfg.EngineImage,
 			UIImage:      cfg.UIImage,
 			MtuiFeatures: cfg.MtuiFeatures,
+			Proxy:        cfg.Proxy,
 		}, d),
 	}
 }

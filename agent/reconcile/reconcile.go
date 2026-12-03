@@ -11,9 +11,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -52,6 +54,9 @@ type Config struct {
 	EngineImage  string // repository, e.g. ghcr.io/luanti-org/luanti
 	UIImage      string // repository, e.g. ghcr.io/minetest-go/mtui
 	MtuiFeatures string // ENABLE_FEATURES for mtui
+	// Proxy holds proxy variables (http_proxy, HTTPS_PROXY, no_proxy, ...)
+	// from the host, set on every container.
+	Proxy map[string]string
 }
 
 type Reconciler struct {
@@ -243,6 +248,8 @@ func (r *Reconciler) engineSpec(s *agentapi.DesiredServer) *docker.ContainerSpec
 			"--port", strconv.Itoa(s.Port),
 			"--logfile", "/world/debug.txt",
 		},
+		// the engine reaches mtui by hostname, which no proxy can resolve
+		Env:     r.proxyEnv(UIName(s.ID)),
 		Labels:  labels(s.ID, RoleEngine),
 		Mounts:  []docker.Mount{{Source: r.worldDir(s.ID), Target: "/world"}},
 		Ports:   []docker.Port{{Host: s.Port, Container: s.Port, Proto: "udp"}},
@@ -259,7 +266,7 @@ func (r *Reconciler) uiSpec(s *agentapi.DesiredServer) *docker.ContainerSpec {
 		Name:     name,
 		Hostname: name, // mtui writes http://{hostname}:8080 as mtui.url
 		Image:    r.cfg.UIImage + ":" + s.UIVersion,
-		Env: []string{
+		Env: append([]string{
 			"WORLD_DIR=/world",
 			"MINETEST_CONFIG=/world/minetest.conf",
 			"TAIL_ENGINE_LOGFILE=/world/debug.txt",
@@ -269,12 +276,34 @@ func (r *Reconciler) uiSpec(s *agentapi.DesiredServer) *docker.ContainerSpec {
 			"INSTALL_MTUI_MOD=true",
 			"ENABLE_FEATURES=" + r.cfg.MtuiFeatures,
 			"COOKIE_SECURE=false", // served over plain http on the node's port
-		},
+		}, r.proxyEnv()...),
 		Labels:  labels(s.ID, RoleUI),
 		Mounts:  []docker.Mount{{Source: r.worldDir(s.ID), Target: "/world"}},
 		Ports:   []docker.Port{{Host: s.Port, Container: mtuiPort, Proto: "tcp"}},
 		Network: docker.NetworkName,
 	}
+}
+
+// proxyEnv returns the configured proxy variables as KEY=value, sorted so the
+// spec hash is stable. When a proxy is set, the hosts in direct are added to
+// no_proxy and NO_PROXY.
+func (r *Reconciler) proxyEnv(direct ...string) []string {
+	if len(r.cfg.Proxy) == 0 {
+		return nil
+	}
+	vars := maps.Clone(r.cfg.Proxy)
+	if len(direct) > 0 {
+		for _, k := range []string{"no_proxy", "NO_PROXY"} {
+			vars[k] = strings.Join(append(slices.DeleteFunc(strings.Split(vars[k], ","), func(h string) bool {
+				return strings.TrimSpace(h) == ""
+			}), direct...), ",")
+		}
+	}
+	env := make([]string, 0, len(vars))
+	for _, k := range slices.Sorted(maps.Keys(vars)) {
+		env = append(env, k+"="+vars[k])
+	}
+	return env
 }
 
 // ensureFiles creates the world dir with minetest.conf and world.mt. Existing

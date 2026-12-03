@@ -65,6 +65,8 @@ services:
       AGENT_TOKEN: ${AGENT_TOKEN:-}
       DATA_DIR: /tmp/luanti-hosting-data
       LOGLEVEL: debug
+      NO_PROXY: "localhost,manager"
+      no_proxy: "localhost,manager"
     depends_on:
       - manager
     command: ["go", "run", "./cmd/agent"]

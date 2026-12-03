@@ -22,6 +22,8 @@ by Vite into `manager/public/dist`, which the manager binary embeds:
 cd manager/public
 npm ci
 npm run build      # type-check (vue-tsc) and build into dist/
+npm run lint       # eslint (vue + typescript rules, tabs, double quotes); CI runs it too
+npm run lint:fix   # fix what eslint can fix on its own
 npm run watch      # rebuild dist/ on every change (the compose `ui` service runs this)
 npm run dev        # vite dev server with hot reload on :5173, proxying the API to
                    # MANAGER_URL (default http://localhost:8080)

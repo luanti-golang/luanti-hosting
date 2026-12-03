@@ -53,6 +53,7 @@ func TestNodeLifecycleOverHTTP(t *testing.T) {
 	require.Equal(t, 200, user.do("POST", "/api/register", &types.RegisterRequest{Name: "carol", Password: "correct horse"}, nil))
 	require.Equal(t, 200, user.do("POST", "/api/login", &types.LoginRequest{Username: "carol", Password: "correct horse"}, nil))
 	assert.Equal(t, 403, user.do("GET", "/api/admin/nodes", nil, nil))
+	assert.Equal(t, 403, user.do("POST", "/api/admin/nodes", map[string]any{"name": "carols-node"}, nil))
 
 	// create
 	assert.Equal(t, 400, admin.do("POST", "/api/admin/nodes", map[string]any{"name": "Bad Name"}, nil))

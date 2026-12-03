@@ -38,8 +38,8 @@ const logged_in = computed(is_logged_in);
 		<div class="col-md-4">
 			<div class="card lh-feature">
 				<i class="fa fa-server"></i>
-				<h2 class="h6">Your own nodes</h2>
-				<p class="text-body-secondary small mb-0">Servers run as containers on docker hosts that you register.</p>
+				<h2 class="h6">Docker nodes</h2>
+				<p class="text-body-secondary small mb-0">Servers run as containers on docker hosts registered by the admins.</p>
 			</div>
 		</div>
 	</div>

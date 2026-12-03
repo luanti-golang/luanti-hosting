@@ -5,6 +5,8 @@
 ## Context
 A new project, separate from mt-hosting-manager. Today the manager provisions Hetzner VMs itself and pushes files over SSH. The new design turns that around. Admins bring their own docker hosts ("nodes") and run an **agent** on each one. The agent registers with the **manager** and then pulls the desired state over REST/HTTPS. Users create Luanti servers in the manager's web UI, and the agents deploy them: the agent runs the Luanti engine itself, and mtui runs next to it only as a view and admin tool. Nodes that players cannot reach directly (behind NAT or carrier-grade NAT) are put behind a **relay**: a host with a public IP that accepts the game's UDP traffic and the mtui HTTP traffic and forwards both itself, over a TLS-encrypted tunnel connection that the node's agent opens to the relay. A Traefik instance next to the relay terminates TLS for mtui.
 
+Only admins register, configure and remove nodes and relays. Normal users can only create and manage their own servers on the nodes the admins provide.
+
 The MVP is done when three things work:
 1. Login works (local, GitHub, Discord, ContentDB).
 2. An admin can register and set up a node.
@@ -13,9 +15,10 @@ The MVP is done when three things work:
 Decisions made:
 - **Agent install:** the admin copies a `docker run` command shown by the manager. The manager holds no SSH keys.
 - **Login:** local login plus GitHub, Discord and ContentDB OAuth.
+- **Roles:** ADMIN registers and manages nodes and relays, and sees all servers and users. USER creates, changes and deletes only their own servers and picks one of the admin-provided nodes (or auto). Users cannot own nodes or relays.
 - **Server stack:** the agent provisions and runs the Luanti engine container itself (image, config, restarts). Which game a server runs is chosen and installed in mtui, not in the manager. mtui is only a view and admin tool next to it and never starts, stops or upgrades the engine. The agent runs no reverse proxy and does no TLS/ACME: mtui's web UI is published directly on a host port, and admins who want HTTPS put their own reverse proxy in front of the node.
 - **Database:** PostgreSQL.
-- **Relays:** optional and set per node. A relay is a separate component (`luanti-hosting-relay`) that admins register in the manager the same way as nodes. Relays are a post-MVP phase (§8).
+- **Relays:** optional and set per node. A relay is a separate component (`luanti-hosting-relay`) that only admins register in the manager, the same way as nodes. Relays are a post-MVP phase (§8).
 
 Proposed location: a new monorepo at `/home/thomas/secure/luanti-hosting` (path can be changed). It builds three binaries and three images (manager, agent, relay) that share one API-types package, so the REST contract cannot drift between them.
 
@@ -64,8 +67,8 @@ Patterns carried over from mt-hosting-manager:
 ## 2. Components
 
 ### luanti-hosting-manager
-- **Web UI and user API** (`/api/...`, cookie JWT): login and register, plus CRUD on the user's own servers and their status.
-- **Admin API** (`/api/admin/...`, role ADMIN): node CRUD, relay CRUD, assigning a node to a relay, issuing agent and relay tokens, the install commands, node and relay health, and a list of all servers.
+- **Web UI and user API** (`/api/...`, cookie JWT): login and register, plus CRUD on the user's own servers and their status. For the create form, users get only a read-only list of selectable nodes (`GET /api/nodes`: id, name, alias, online, free capacity). They cannot manage nodes or relays and see no relay details.
+- **Admin API** (`/api/admin/...`, role ADMIN only; every node and relay write goes through here): user list, node CRUD, relay CRUD, assigning a node to a relay, issuing agent and relay tokens, the install commands, node and relay health, and a list of all servers.
 - **Agent API** (`/api/agent/v1/...`, bearer token): register, heartbeat, desired state and status reports. See §4.
 - **Relay API** (`/api/relay/v1/...`, bearer token): the same four calls for relays. See §4a.
 - **DNS:** a `dns.Provider` interface (`List`, `Ensure`, `Delete` of single-value records) with a Hetzner implementation on the Cloud API's zones (hcloud-go), ported from `worker/dns.go`. Records it creates carry the label `managed-by=luanti-hosting`, and `List` returns only those, so records made by hand are never touched. Each node gets A/AAAA `{node}.node{SERVER_DOMAIN_SUFFIX}`, each server a CNAME `{dns_name}{SERVER_DOMAIN_SUFFIX}` to its node. A `none` provider lets admins point a wildcard record at the node by hand. Without `SERVER_DOMAIN_SUFFIX` the manager manages no records and shows the node's IP as the server's address.
@@ -164,7 +167,7 @@ Patterns carried over from mt-hosting-manager:
 
 - Every user-visible change to a node's servers runs in one transaction that also increments `node.desired_revision`.
 - **Ports:** allocated automatically on create, as the lowest free port in the node's range (e.g. 30000–30999), enforced with a unique `(node_id, port)` constraint. Each port is used twice: UDP for the engine and TCP for the mtui UI.
-- **Node placement:** the user picks a node (ONLINE or OFFLINE), or the manager picks the ONLINE node with the fewest servers that is still under `max_servers`. `max_servers = 0` drains a node: it keeps its servers but gets no new ones. Capacity and port are checked under a row lock on the node.
+- **Node placement:** the user picks one of the admin-registered nodes (ONLINE or OFFLINE), or the manager picks the ONLINE node with the fewest servers that is still under `max_servers`. `max_servers = 0` drains a node: it keeps its servers but gets no new ones. Capacity and port are checked under a row lock on the node.
 - **Removal:** a server goes to REMOVING (ABSENT in the desired state) and keeps its port until the agent reports REMOVED. An admin can *forget* a server whose node is gone for good: the row is deleted right away and anything still on the node stays there.
 - **Relay ports:** a server on a relayed node also gets a `relay_port`, the lowest free port in the relay's range, enforced with a unique `(relay_id, relay_port)` constraint. `server.relay_id` is a copy of the node's relay, set when the server is created or the node is assigned, so that constraint can live on one table. Several nodes share one relay, so their node ports may collide and cannot be reused as relay ports.
 - **Revisions:** a change that affects a relay (a node assigned or removed, a server created or deleted on a relayed node, a new tunnel certificate fingerprint from the node or the relay) increments both `node.desired_revision` and `relay.desired_revision` in the same transaction.
@@ -173,7 +176,7 @@ Patterns carried over from mt-hosting-manager:
 ## 4. Manager ↔ agent protocol (REST/HTTPS, JSON; DTOs in `agentapi/`)
 
 **Registration**
-1. The admin creates a node, which sets state=CREATED. The manager generates `agent_id` (the node id) and a one-time `registration_token` that expires after 24h. Only its hash is stored. The UI then shows:
+1. An admin creates a node (`POST /api/admin/nodes`, role ADMIN), which sets state=CREATED. The manager generates `agent_id` (the node id) and a one-time `registration_token` that expires after 24h. Only its hash is stored. The UI then shows:
    ```
    docker run -d --name luanti-agent --restart unless-stopped \
      -v /var/run/docker.sock:/var/run/docker.sock -v /data:/data \
@@ -198,7 +201,7 @@ Patterns carried over from mt-hosting-manager:
 - Desired state is declarative, so the agent can be restarted at any time and simply converges again. Deleting a server sets it to ABSENT until the agent reports REMOVED; then the manager deletes the row.
 
 ## 4a. Manager ↔ relay protocol (REST/HTTPS, JSON; DTOs in `agentapi/`)
-- **Registration** works like the agent's: the admin creates a relay in the manager (name, public port range, tunnel port, HTTP on/off) and gets a one-time `docker-compose.yml` with the relay and Traefik:
+- **Registration** works like the agent's: an admin creates a relay in the manager (`POST /api/admin/relays`, role ADMIN) (name, public port range, tunnel port, HTTP on/off) and gets a one-time `docker-compose.yml` with the relay and Traefik:
    ```yaml
    services:
      relay:
@@ -244,6 +247,7 @@ Patterns carried over from mt-hosting-manager:
 - GitHub, Discord and ContentDB OAuth use `minetest-go/oauth`. Each provider is enabled only when its env vars are set. The callback `/oauth_callback/{provider}` finds the user or auto-registers them, with name-clash suffixing (port of `core/register.go`).
 - Bootstrapping the first admin: the env var `ADMIN_USERS=name1,name2` promotes matching users at login.
 - Agent and relay auth are completely separate (§4, §4a), and those routes never accept cookies.
+- Admin routes check the role against the database on every request, not only the JWT claim, so a demoted admin loses access right away.
 
 ## 6. Configuration (env)
 - **Manager:**
@@ -260,6 +264,7 @@ Patterns carried over from mt-hosting-manager:
 - **User:**
   - *My servers*: a list with state badges
   - *Create server*: name, node (or auto), engine version, mtui version
+  - no node or relay pages: the only node UI for users is the node picker in *Create server*
   - *Server detail*: the public game address and mtui link (direct or relayed, see §3), status message, engine status and restart count, change engine or mtui version, restart engine, delete
 - **Admin:**
   - *Nodes*: a list showing online/offline, last seen and versions
@@ -280,7 +285,7 @@ Patterns carried over from mt-hosting-manager:
 7. [x] **Agent reconcile:** create and remove the engine and mtui containers, the world and games dirs and minetest.conf (including the mtui mod settings), holding the engine back until a game is installed, engine upgrades, status reporting. → *MVP goal 3*
 
 **After the MVP: relays**
-8. [ ] **Manager:** relay table and migration, relay CRUD and registration, relay API, relay port allocation, node assignment, the generated compose file, DNS for relayed servers, admin UI pages.
+8. [ ] **Manager:** relay table and migration, admin-only relay CRUD and registration (`/api/admin/relays`), relay API, relay port allocation, node assignment, the generated compose file, DNS for relayed servers, admin UI pages.
 9. [ ] **Relay v1:** register, heartbeat, tunnel certificate, TLS tunnel server, UDP channel with MAC, UDP listeners and sessions, plain HTTP reverse proxy over the tunnel, Traefik HTTP-provider endpoint, status reporting.
 10. [ ] **Agent relayed mode:** tunnel certificate, mutual-TLS tunnel client (HTTP streams and UDP sessions), reconnect with backoff, `host-gateway` in the install command.
 
@@ -296,6 +301,7 @@ Explicitly out of scope for the MVP: billing, backups/S3, restore, custom domain
   3. As a user, create a server. Check that the agent starts the `mtui-*` container and reports `SETUP`. Install a game in mtui and check that the agent then starts the `engine-*` container, that mtui shows the running engine (players, chat) through its mod, that a Luanti client can connect to `localhost:<port>` (UDP), and that the mtui UI is reachable at `http://localhost:<port>/` (TCP).
   4. Change the engine version and check that the agent recreates only the engine container and the world is kept. Restart the engine from mtui and check that docker brings it back.
   5. Delete the server and check that the containers are removed and the row is gone. Restart the agent and check that it reconnects without re-registering.
+  6. As a non-admin user, check that `/api/admin/nodes` (and later `/api/admin/relays`) answers 403 for GET and POST, and that the admin pages redirect away.
 - **Relay tests:**
   - unit: relay port allocation, relay desired-state assembly, Traefik config generation, `tunnelproto` framing, datagram MAC checks, fingerprint pinning, UDP session expiry
   - tunnel: in-process tests with a real relay and a real agent tunnel client against a UDP echo server and an HTTP test server, including WebSocket upgrades, reconnects, rejected certificates on both sides (wrong relay fingerprint, unknown agent), forged UDP datagrams, and a key rotation on either side

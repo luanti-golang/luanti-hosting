@@ -130,6 +130,7 @@ func TestFreshServerWaitsForGame(t *testing.T) {
 	// mtui: ports, env, hostname for its mod url, no docker socket
 	ui := f.specs[uiName]
 	assert.Equal(t, uiName, ui.Hostname)
+	assert.Equal(t, "30000:30000", ui.User)
 	assert.Equal(t, []docker.Port{{Host: 30001, Container: 8080, Proto: "tcp"}}, ui.Ports)
 	assert.Contains(t, ui.Env, "API_KEY=modkey")
 	assert.Contains(t, ui.Env, "JWT_KEY=jwt")
@@ -166,6 +167,7 @@ func TestFreshServerWaitsForGame(t *testing.T) {
 	assert.Equal(t, []string{"pull luanti:5.12.0", "run " + engineName + " luanti:5.12.0"}, f.takeLog())
 	engine := f.specs[engineName]
 	assert.Equal(t, []docker.Port{{Host: 30001, Container: 30001, Proto: "udp"}}, engine.Ports)
+	assert.Equal(t, ui.User, engine.User)
 	assert.Contains(t, strings.Join(engine.Cmd, " "), "--world /world --config /world/minetest.conf --port 30001")
 	assert.Equal(t, []docker.Mount{{Source: world, Target: "/world"}}, engine.Mounts)
 

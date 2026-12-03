@@ -34,7 +34,7 @@ const (
 	LabelSpec = "luanti-hosting.spec"
 
 	// EngineUID is the user the luanti image runs as. The world dir belongs
-	// to it so the engine can write the map; mtui runs as root.
+	// to it, and mtui runs as the same user, so both can write the world.
 	EngineUID = 30000
 
 	mtuiPort = 8080
@@ -69,6 +69,9 @@ type Reconciler struct {
 func New(cfg *Config, d Docker) *Reconciler {
 	return &Reconciler{cfg: cfg, docker: d, now: time.Now}
 }
+
+// worldUser is the uid:gid both containers run as: the owner of the world dir.
+var worldUser = strconv.Itoa(EngineUID) + ":" + strconv.Itoa(EngineUID)
 
 var validID = regexp.MustCompile(`^[a-zA-Z0-9-]{8,64}$`)
 
@@ -243,6 +246,7 @@ func (r *Reconciler) engineSpec(s *agentapi.DesiredServer) *docker.ContainerSpec
 	return &docker.ContainerSpec{
 		Name:  EngineName(s.ID),
 		Image: r.cfg.EngineImage + ":" + s.EngineVersion,
+		User:  worldUser,
 		Cmd: []string{
 			"--world", "/world",
 			"--config", "/world/minetest.conf",
@@ -267,6 +271,7 @@ func (r *Reconciler) uiSpec(s *agentapi.DesiredServer) *docker.ContainerSpec {
 		Name:     name,
 		Hostname: name, // mtui writes http://{hostname}:8080 as mtui.url
 		Image:    r.cfg.UIImage + ":" + s.UIVersion,
+		User:     worldUser,
 		Env: append([]string{
 			"WORLD_DIR=/world",
 			"MINETEST_CONFIG=/world/minetest.conf",

@@ -1,7 +1,7 @@
 # luanti-hosting
 
 Manager + agent for hosting Luanti servers on your own docker hosts.
-The architecture plan lives in `mt-hosting-manager/plans/luanti-hosting-architecture.md`.
+The architecture plan and implementation progress: [plans/luanti-hosting-architecture.md](plans/luanti-hosting-architecture.md).
 
 - `cmd/manager`, `manager/`: web UI, user/admin API, agent API (PostgreSQL)
 - `cmd/agent`, `agent/`: runs on each docker node, pulls desired state from the manager

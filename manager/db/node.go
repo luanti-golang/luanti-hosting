@@ -6,6 +6,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/luanti-hosting/luanti-hosting/manager/types"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type NodeRepository struct {
@@ -30,6 +31,12 @@ func (r *NodeRepository) Update(n *types.Node) error {
 
 func (r *NodeRepository) GetByID(id string) (*types.Node, error) {
 	return FindSingle[types.Node](r.g.Where("id = ?", id))
+}
+
+// LockByID reads a node and locks its row until the transaction ends, which
+// serializes port allocation and capacity checks per node.
+func (r *NodeRepository) LockByID(id string) (*types.Node, error) {
+	return FindSingle[types.Node](r.g.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", id))
 }
 
 func (r *NodeRepository) GetByName(name string) (*types.Node, error) {

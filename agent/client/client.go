@@ -64,6 +64,15 @@ func (c *Client) Heartbeat(ctx context.Context, req *agentapi.HeartbeatRequest) 
 	return resp, c.call(ctx, http.MethodPost, "/heartbeat", true, req, resp)
 }
 
+func (c *Client) DesiredState(ctx context.Context) (*agentapi.DesiredState, error) {
+	resp := &agentapi.DesiredState{}
+	return resp, c.call(ctx, http.MethodGet, "/desired-state", true, nil, resp)
+}
+
+func (c *Client) Status(ctx context.Context, report *agentapi.StatusReport) error {
+	return c.call(ctx, http.MethodPost, "/status", true, report, nil)
+}
+
 func (c *Client) call(ctx context.Context, method, path string, authed bool, body, out any) error {
 	var rd io.Reader
 	if body != nil {

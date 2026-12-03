@@ -43,6 +43,10 @@ type Config struct {
 	ServerDomainSuffix string // e.g. ".luanti.example"
 
 	AgentImage string
+
+	// image tags preselected when creating a server
+	DefaultEngineVersion string
+	DefaultUIVersion     string
 }
 
 func NewConfig() *Config {
@@ -62,9 +66,12 @@ func NewConfig() *Config {
 		DNSProvider:        DNSProvider(envOr("DNS_PROVIDER", string(DNSProviderNone))),
 		HetznerDNSToken:    os.Getenv("HETZNER_DNS_TOKEN"),
 		HetznerZoneName:    os.Getenv("HETZNER_ZONE_NAME"),
-		ServerDomainSuffix: os.Getenv("SERVER_DOMAIN_SUFFIX"),
+		ServerDomainSuffix: normalizeSuffix(os.Getenv("SERVER_DOMAIN_SUFFIX")),
 
 		AgentImage: envOr("AGENT_IMAGE", "ghcr.io/luanti-hosting/luanti-hosting-agent:latest"),
+
+		DefaultEngineVersion: envOr("DEFAULT_ENGINE_VERSION", "latest"),
+		DefaultUIVersion:     envOr("DEFAULT_UI_VERSION", "latest"),
 	}
 }
 
@@ -83,6 +90,10 @@ func (c *Config) Validate() error {
 		if c.HetznerDNSToken == "" || c.HetznerZoneName == "" {
 			errs = append(errs, errors.New("DNS_PROVIDER=hetzner needs HETZNER_DNS_TOKEN and HETZNER_ZONE_NAME"))
 		}
+		zone := "." + strings.Trim(strings.ToLower(c.HetznerZoneName), ".")
+		if c.ServerDomainSuffix != zone && !strings.HasSuffix(c.ServerDomainSuffix, zone) {
+			errs = append(errs, fmt.Errorf("SERVER_DOMAIN_SUFFIX must lie inside the zone %q", c.HetznerZoneName))
+		}
 	default:
 		errs = append(errs, fmt.Errorf("unknown DNS_PROVIDER %q (hetzner|none)", c.DNSProvider))
 	}
@@ -97,6 +108,15 @@ func (c *Config) IsAdminUser(name string) bool {
 		}
 	}
 	return false
+}
+
+// normalizeSuffix turns "luanti.example." into ".luanti.example".
+func normalizeSuffix(s string) string {
+	s = strings.Trim(strings.ToLower(strings.TrimSpace(s)), ".")
+	if s == "" {
+		return ""
+	}
+	return "." + s
 }
 
 func splitList(s string) []string {

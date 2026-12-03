@@ -214,6 +214,7 @@ func (c *Core) DeleteNode(id, adminID string) error {
 		return err
 	}
 	c.AddAuditLog(&types.AuditLog{Type: types.AuditLogNodeRemoved, UserID: &adminID, NodeID: &n.ID, Message: n.Name})
+	c.TriggerDNS()
 	return nil
 }
 
@@ -271,6 +272,7 @@ func (c *Core) RegisterAgent(req *agentapi.RegisterRequest, remoteIP string) (st
 	}
 	c.AddAuditLog(&types.AuditLog{Type: types.AuditLogNodeRegistered, NodeID: &n.ID,
 		Message: fmt.Sprintf("agent %s, docker %s", req.AgentVersion, req.DockerVersion)})
+	c.TriggerDNS()
 	return secret, nil
 }
 
@@ -311,6 +313,9 @@ func (c *Core) AgentHeartbeat(n *types.Node, req *agentapi.HeartbeatRequest, rem
 		c.AddAuditLog(&types.AuditLog{Type: types.AuditLogNodeStateChanged, NodeID: &n.ID,
 			Message: fmt.Sprintf("%s -> %s", n.State, types.NodeStateOnline)})
 	}
+	if ipv4 != n.IPv4 || ipv6 != n.IPv6 {
+		c.TriggerDNS()
+	}
 	return &agentapi.HeartbeatResponse{DesiredRevision: n.DesiredRevision}, nil
 }
 
@@ -341,8 +346,13 @@ func (c *Core) MarkOfflineNodes(now time.Time) error {
 	return nil
 }
 
+// DNSInterval is how often DNS is reconciled without a trigger.
+const DNSInterval = 5 * time.Minute
+
 // RunBackground runs the manager's periodic work until ctx ends.
 func (c *Core) RunBackground(ctx context.Context) {
+	go c.runDNS(ctx) // separate, so a slow DNS API never delays offline detection
+
 	t := time.NewTicker(15 * time.Second)
 	defer t.Stop()
 	for {
@@ -353,6 +363,24 @@ func (c *Core) RunBackground(ctx context.Context) {
 			if err := c.MarkOfflineNodes(now); err != nil {
 				logrus.WithError(err).Error("offline detection failed")
 			}
+		}
+	}
+}
+
+func (c *Core) runDNS(ctx context.Context) {
+	t := time.NewTicker(DNSInterval)
+	defer t.Stop()
+	for {
+		rctx, cancel := context.WithTimeout(ctx, time.Minute)
+		if err := c.ReconcileDNS(rctx); err != nil && ctx.Err() == nil {
+			logrus.WithError(err).Error("dns reconcile failed")
+		}
+		cancel()
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		case <-c.dnsTrigger:
 		}
 	}
 }

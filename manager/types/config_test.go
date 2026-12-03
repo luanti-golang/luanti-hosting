@@ -32,3 +32,21 @@ func TestConfigValidateErrors(t *testing.T) {
 	assert.ErrorContains(t, err, "JWT_KEY")
 	assert.ErrorContains(t, err, "HETZNER_DNS_TOKEN")
 }
+
+func TestConfigDomainSuffix(t *testing.T) {
+	t.Setenv("BASEURL", "http://localhost:8080")
+	t.Setenv("JWT_KEY", "0123456789abcdef")
+	t.Setenv("DNS_PROVIDER", "hetzner")
+	t.Setenv("HETZNER_DNS_TOKEN", "token")
+	t.Setenv("HETZNER_ZONE_NAME", "example.org")
+
+	t.Setenv("SERVER_DOMAIN_SUFFIX", "Luanti.Example.org.")
+	cfg := types.NewConfig()
+	assert.Equal(t, ".luanti.example.org", cfg.ServerDomainSuffix)
+	assert.NoError(t, cfg.Validate())
+
+	t.Setenv("SERVER_DOMAIN_SUFFIX", ".luanti.other.org")
+	assert.ErrorContains(t, types.NewConfig().Validate(), "SERVER_DOMAIN_SUFFIX")
+	t.Setenv("SERVER_DOMAIN_SUFFIX", ".notexample.org")
+	assert.ErrorContains(t, types.NewConfig().Validate(), "SERVER_DOMAIN_SUFFIX")
+}

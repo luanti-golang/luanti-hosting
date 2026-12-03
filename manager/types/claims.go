@@ -37,4 +37,8 @@ type Info struct {
 	GithubLogin  bool   `json:"github_login"`
 	DiscordLogin bool   `json:"discord_login"`
 	CDBLogin     bool   `json:"cdb_login"`
+
+	// defaults for the create-server form
+	DefaultEngineVersion string `json:"default_engine_version"`
+	DefaultUIVersion     string `json:"default_ui_version"`
 }

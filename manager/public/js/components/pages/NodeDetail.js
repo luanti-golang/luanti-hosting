@@ -69,6 +69,7 @@ export default {
 						<tr><th>Agent / Docker</th><td>{{node.agent_version || "-"}} / {{node.docker_version || "-"}}</td></tr>
 						<tr><th>Created</th><td>{{format_time(node.created)}}</td></tr>
 						<tr><th>Servers</th><td>{{servers.length}} / {{node.max_servers}}</td></tr>
+						<tr><th>Revision</th><td>{{node.revision_applied}} applied of {{node.desired_revision}}</td></tr>
 					</tbody>
 				</table>
 				<div class="d-flex gap-2">
@@ -98,7 +99,7 @@ export default {
 		<table class="table table-sm">
 			<thead><tr><th>Name</th><th>Port</th><th>State</th></tr></thead>
 			<tbody>
-				<tr v-for="s in servers" :key="s.id"><td>{{s.name}}</td><td>{{s.port}}</td><td>{{s.state}}</td></tr>
+				<tr v-for="s in servers" :key="s.id"><td><router-link :to="'/servers/' + s.id">{{s.name}}</router-link></td><td>{{s.port}}</td><td>{{s.state}}</td></tr>
 				<tr v-if="servers.length == 0"><td colspan="3" class="text-muted">No servers on this node.</td></tr>
 			</tbody>
 		</table>

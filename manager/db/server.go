@@ -58,6 +58,26 @@ func (r *ServerRepository) UsedPorts(nodeID string) ([]int, error) {
 	return ports, err
 }
 
+// UpdateColumns writes only the given columns, so status reports and user
+// edits don't overwrite each other's fields.
+func (r *ServerRepository) UpdateColumns(id string, cols map[string]any) error {
+	return r.g.Model(&types.Server{}).Where("id = ?", id).Updates(cols).Error
+}
+
+// UpdateStatus writes an agent's status report unless the server is being
+// removed meanwhile, and reports whether a row was updated.
+func (r *ServerRepository) UpdateStatus(id string, cols map[string]any) (bool, error) {
+	res := r.g.Model(&types.Server{}).Where("id = ? and state <> ?", id, types.ServerStateRemoving).Updates(cols)
+	return res.RowsAffected > 0, res.Error
+}
+
+// DeleteRemoving deletes a server that is in state REMOVING and reports
+// whether it did.
+func (r *ServerRepository) DeleteRemoving(id string) (bool, error) {
+	res := r.g.Where("id = ? and state = ?", id, types.ServerStateRemoving).Delete(&types.Server{})
+	return res.RowsAffected > 0, res.Error
+}
+
 func (r *ServerRepository) Delete(id string) error {
 	return r.g.Delete(&types.Server{ID: id}).Error
 }

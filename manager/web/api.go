@@ -85,6 +85,12 @@ func (a *Api) Router(static http.Handler) *mux.Router {
 	user := api.NewRoute().Subrouter()
 	user.Use(a.RequireLogin)
 	user.HandleFunc("/profile", a.GetProfile).Methods(http.MethodGet)
+	user.HandleFunc("/nodes", a.GetNodeChoices).Methods(http.MethodGet)
+	user.HandleFunc("/servers", a.GetServers).Methods(http.MethodGet)
+	user.HandleFunc("/servers", a.CreateServer).Methods(http.MethodPost)
+	user.HandleFunc("/servers/{id}", a.GetServer).Methods(http.MethodGet)
+	user.HandleFunc("/servers/{id}", a.UpdateServer).Methods(http.MethodPost)
+	user.HandleFunc("/servers/{id}", a.DeleteServer).Methods(http.MethodDelete)
 
 	// admins
 	admin := api.PathPrefix("/admin").Subrouter()
@@ -98,6 +104,8 @@ func (a *Api) Router(static http.Handler) *mux.Router {
 	admin.HandleFunc("/nodes/{id}/rotate-token", a.RotateNodeToken).Methods(http.MethodPost)
 	admin.HandleFunc("/nodes/{id}/disable", a.SetNodeDisabled(true)).Methods(http.MethodPost)
 	admin.HandleFunc("/nodes/{id}/enable", a.SetNodeDisabled(false)).Methods(http.MethodPost)
+	admin.HandleFunc("/servers", a.GetAllServers).Methods(http.MethodGet)
+	admin.HandleFunc("/servers/{id}", a.ForgetServer).Methods(http.MethodDelete)
 
 	// unknown /api paths are 404 json, not the SPA
 	api.PathPrefix("/").HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -125,5 +133,8 @@ func (a *Api) GetInfo(w http.ResponseWriter, _ *http.Request) {
 		GithubLogin:  a.oauth["github"] != nil,
 		DiscordLogin: a.oauth["discord"] != nil,
 		CDBLogin:     a.oauth["cdb"] != nil,
+
+		DefaultEngineVersion: a.cfg.DefaultEngineVersion,
+		DefaultUIVersion:     a.cfg.DefaultUIVersion,
 	})
 }

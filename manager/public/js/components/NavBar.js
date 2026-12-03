@@ -20,9 +20,19 @@ export default {
 				Luanti hosting
 			</router-link>
 			<ul class="navbar-nav me-auto">
+				<li class="nav-item" v-if="is_logged_in">
+					<router-link to="/servers" class="nav-link">
+						<i class="fa fa-cubes"></i> My servers
+					</router-link>
+				</li>
 				<li class="nav-item" v-if="has_role('ADMIN')">
 					<router-link to="/admin/nodes" class="nav-link">
 						<i class="fa fa-server"></i> Nodes
+					</router-link>
+				</li>
+				<li class="nav-item" v-if="has_role('ADMIN')">
+					<router-link to="/admin/servers" class="nav-link">
+						<i class="fa fa-list"></i> All servers
 					</router-link>
 				</li>
 				<li class="nav-item" v-if="has_role('ADMIN')">

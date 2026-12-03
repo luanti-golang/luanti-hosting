@@ -19,6 +19,7 @@ export default {
 		<div class="col-md-4">
 			<label class="form-label">Max servers</label>
 			<input class="form-control" type="number" min="0" v-model.number="n.max_servers">
+			<div class="form-text">0 drains the node: it keeps its servers but gets no new ones.</div>
 		</div>
 		<div class="col-md-4">
 			<label class="form-label">Port range start</label>

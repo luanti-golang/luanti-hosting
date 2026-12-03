@@ -31,7 +31,7 @@ func sendCoreError(w http.ResponseWriter, err error) bool {
 		SendError(w, http.StatusBadRequest, err)
 	case errors.Is(err, core.ErrNotFound):
 		SendError(w, http.StatusNotFound, err)
-	case errors.Is(err, core.ErrNodeHasServers):
+	case errors.Is(err, core.ErrNodeHasServers), errors.Is(err, core.ErrNoCapacity), errors.Is(err, core.ErrServerRemoving):
 		SendError(w, http.StatusConflict, err)
 	default:
 		SendError(w, http.StatusInternalServerError, err)

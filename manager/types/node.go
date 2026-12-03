@@ -26,6 +26,7 @@ type Node struct {
 	PortRangeStart        int       `json:"port_range_start" gorm:"column:port_range_start"`
 	PortRangeEnd          int       `json:"port_range_end" gorm:"column:port_range_end"`
 	DesiredRevision       int64     `json:"desired_revision" gorm:"column:desired_revision"`
+	RevisionApplied       int64     `json:"revision_applied" gorm:"column:revision_applied"`
 	Created               int64     `json:"created" gorm:"column:created"`
 }
 

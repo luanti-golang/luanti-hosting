@@ -68,11 +68,11 @@ Patterns carried over from mt-hosting-manager:
 - **Admin API** (`/api/admin/...`, role ADMIN): node CRUD, relay CRUD, assigning a node to a relay, issuing agent and relay tokens, the install commands, node and relay health, and a list of all servers.
 - **Agent API** (`/api/agent/v1/...`, bearer token): register, heartbeat, desired state and status reports. See §4.
 - **Relay API** (`/api/relay/v1/...`, bearer token): the same four calls for relays. See §4a.
-- **DNS:** a `dns.Provider` interface (`EnsureA/AAAA`, `EnsureCNAME`, `Delete`) with a Hetzner implementation, ported from `worker/dns.go`. A `none` provider lets admins point a wildcard record at the node by hand.
+- **DNS:** a `dns.Provider` interface (`List`, `Ensure`, `Delete` of single-value records) with a Hetzner implementation on the Cloud API's zones (hcloud-go), ported from `worker/dns.go`. Records it creates carry the label `managed-by=luanti-hosting`, and `List` returns only those, so records made by hand are never touched. Each node gets A/AAAA `{node}.node{SERVER_DOMAIN_SUFFIX}`, each server a CNAME `{dns_name}{SERVER_DOMAIN_SUFFIX}` to its node. A `none` provider lets admins point a wildcard record at the node by hand. Without `SERVER_DOMAIN_SUFFIX` the manager manages no records and shows the node's IP as the server's address.
 - **Background loop:** this replaces the job worker. One goroutine:
   - marks nodes and relays OFFLINE when there is no heartbeat for 60s
-  - reconciles DNS records for nodes, relays and servers. A server on a relayed node resolves to the relay's IPs, not the node's.
-  - garbage-collects servers in state REMOVED once the agent confirms they are gone
+  - reconciles DNS records for nodes, relays and servers every 5 minutes and right after a change (diff of desired against listed records, so records of servers removed while the manager was down are cleaned up too). A server on a relayed node resolves to the relay's IPs, not the node's.
+  - servers being removed are deleted as soon as the agent's status report says REMOVED, so there is nothing to garbage-collect
 
   Long work happens on the agent, so the manager needs no step machine.
 
@@ -157,14 +157,15 @@ Patterns carried over from mt-hosting-manager:
 | table | key columns |
 |---|---|
 | `user` | id, name (unique), hash, type (LOCAL/GITHUB/DISCORD/CDB), external_id, role (USER/ADMIN), mail, created, lastlogin |
-| `node` | id, name (DNS label), alias, state (CREATED/ONLINE/OFFLINE/DISABLED), token_hash, registration_token_hash, registration_expires, ipv4, ipv6, agent_version, docker_version, last_seen, max_servers, port_range_start, port_range_end, desired_revision, relay_id (nullable: null = direct), tunnel_cert_fingerprint |
+| `node` | id, name (DNS label), alias, state (CREATED/ONLINE/OFFLINE/DISABLED), token_hash, registration_token_hash, registration_expires, ipv4, ipv6, agent_version, docker_version, last_seen, max_servers, port_range_start, port_range_end, desired_revision, revision_applied, relay_id (nullable: null = direct), tunnel_cert_fingerprint |
 | `relay` | id, name (DNS label), alias, state (CREATED/ONLINE/OFFLINE/DISABLED), token_hash, registration_token_hash, registration_expires, public_ipv4, public_ipv6, relay_version, last_seen, tunnel_port, tunnel_cert_fingerprint, port_range_start, port_range_end, http_enabled, desired_revision |
-| `server` | id, user_id, node_id, name, dns_name (unique), port, relay_id (nullable), relay_port (nullable), engine_version, ui_version, jwt_key, mtui_mod_key, admin, state (CREATED/PROVISIONING/SETUP/RUNNING/ERROR/REMOVING/REMOVED), status_message, created |
+| `server` | id, user_id, node_id, name, dns_name (unique), port, relay_id (nullable), relay_port (nullable), engine_version, ui_version, jwt_key, mtui_mod_key, admin, state (CREATED/PROVISIONING/SETUP/RUNNING/ERROR/REMOVING/REMOVED), status_message, purge_data, engine_state, engine_restarts, engine_image, ui_state, ui_image, status_updated, created |
 | `audit_log` | id, user_id, node_id, server_id, type, message, timestamp |
 
 - Every user-visible change to a node's servers runs in one transaction that also increments `node.desired_revision`.
 - **Ports:** allocated automatically on create, as the lowest free port in the node's range (e.g. 30000–30999), enforced with a unique `(node_id, port)` constraint. Each port is used twice: UDP for the engine and TCP for the mtui UI.
-- **Node placement:** the user picks a node, or the manager picks the ONLINE node with the fewest servers that is still under `max_servers`.
+- **Node placement:** the user picks a node (ONLINE or OFFLINE), or the manager picks the ONLINE node with the fewest servers that is still under `max_servers`. `max_servers = 0` drains a node: it keeps its servers but gets no new ones. Capacity and port are checked under a row lock on the node.
+- **Removal:** a server goes to REMOVING (ABSENT in the desired state) and keeps its port until the agent reports REMOVED. An admin can *forget* a server whose node is gone for good: the row is deleted right away and anything still on the node stays there.
 - **Relay ports:** a server on a relayed node also gets a `relay_port`, the lowest free port in the relay's range, enforced with a unique `(relay_id, relay_port)` constraint. `server.relay_id` is a copy of the node's relay, set when the server is created or the node is assigned, so that constraint can live on one table. Several nodes share one relay, so their node ports may collide and cannot be reused as relay ports.
 - **Revisions:** a change that affects a relay (a node assigned or removed, a server created or deleted on a relayed node, a new tunnel certificate fingerprint from the node or the relay) increments both `node.desired_revision` and `relay.desired_revision` in the same transaction.
 - **Public address of a server:** direct: `{fqdn}:{port}` and `http://{fqdn}:{port}/`. Relayed: `{fqdn}:{relay_port}` and `https://{fqdn}/`. The manager computes this in one place (`core`) and the UI only displays it.
@@ -246,7 +247,8 @@ Patterns carried over from mt-hosting-manager:
 
 ## 6. Configuration (env)
 - **Manager:**
-  - core: `BASEURL`, `JWT_KEY`, `COOKIE_SECURE`, `WEBDEV`, `ADMIN_USERS`
+  - core: `BASEURL`, `JWT_KEY`, `COOKIE_SECURE`, `WEBDEV`, `ADMIN_USERS`, `TRUST_PROXY`
+  - servers: `DEFAULT_ENGINE_VERSION`, `DEFAULT_UI_VERSION` (preselected image tags, default `latest`)
   - OAuth: `GITHUB_CLIENTID/SECRET`, `DISCORD_CLIENTID/SECRET`, `CDB_CLIENTID/SECRET`
   - DNS: `DNS_PROVIDER` (hetzner|none), `HETZNER_DNS_TOKEN`, `HETZNER_ZONE_NAME`, `SERVER_DOMAIN_SUFFIX` (e.g. `.luanti.example`)
   - `AGENT_IMAGE`, `RELAY_IMAGE`, `ACME_EMAIL` (default for the generated relay compose file), the standard `PG*` vars, `LOGLEVEL`
@@ -274,7 +276,7 @@ Patterns carried over from mt-hosting-manager:
 3. [x] **Login:** local, then OAuth (×3), JWT middleware, role check, SPA shell with login pages. → *MVP goal 1*
 4. [x] **Nodes:** admin CRUD, registration tokens, agent register and heartbeat endpoints, offline detection, admin UI with the install command.
 5. [x] **Agent v1:** register, persist credentials, heartbeat, and node bootstrap (the `luanti` network). → *MVP goal 2*
-6. [ ] **Servers:** user CRUD, port allocation, desired-state and status endpoints, DNS provider (hetzner and none).
+6. [x] **Servers:** user CRUD, port allocation, desired-state and status endpoints, DNS provider (hetzner and none).
 7. [ ] **Agent reconcile:** create and remove the engine and mtui containers, the world and games dirs and minetest.conf (including the mtui mod settings), holding the engine back until a game is installed, engine upgrades, status reporting. → *MVP goal 3*
 
 **After the MVP: relays**

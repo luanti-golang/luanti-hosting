@@ -30,6 +30,8 @@ func (a *Api) agentRoutes(r *mux.Router) {
 	authed := ar.NewRoute().Subrouter()
 	authed.Use(a.requireAgent)
 	authed.HandleFunc("/heartbeat", a.AgentHeartbeat).Methods(http.MethodPost)
+	authed.HandleFunc("/desired-state", a.AgentDesiredState).Methods(http.MethodGet)
+	authed.HandleFunc("/status", a.AgentStatus).Methods(http.MethodPost)
 
 	ar.PathPrefix("/").HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		SendError(w, http.StatusNotFound, errors.New("not found"))
@@ -99,5 +101,22 @@ func (a *Api) AgentHeartbeat(w http.ResponseWriter, r *http.Request) {
 	resp, err := a.core.AgentHeartbeat(nodeFrom(r), req, a.remoteIP(r))
 	if !a.sendAgentError(w, err) {
 		SendJSON(w, resp)
+	}
+}
+
+func (a *Api) AgentDesiredState(w http.ResponseWriter, r *http.Request) {
+	ds, err := a.core.DesiredState(nodeFrom(r).ID)
+	if !a.sendAgentError(w, err) {
+		SendJSON(w, ds)
+	}
+}
+
+func (a *Api) AgentStatus(w http.ResponseWriter, r *http.Request) {
+	req := &agentapi.StatusReport{}
+	if !decodeJSON(w, r, req) {
+		return
+	}
+	if !a.sendAgentError(w, a.core.ApplyStatus(nodeFrom(r), req)) {
+		w.WriteHeader(http.StatusNoContent)
 	}
 }

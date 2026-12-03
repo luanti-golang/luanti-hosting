@@ -27,6 +27,15 @@ type Server struct {
 	State         ServerState `json:"state" gorm:"column:state"`
 	StatusMessage string      `json:"status_message" gorm:"column:status_message"`
 	Created       int64       `json:"created" gorm:"column:created"`
+	PurgeData     bool        `json:"purge_data" gorm:"column:purge_data"`
+
+	// last status report from the agent
+	EngineState    string `json:"engine_state" gorm:"column:engine_state"`
+	EngineRestarts int    `json:"engine_restarts" gorm:"column:engine_restarts"`
+	EngineImage    string `json:"engine_image" gorm:"column:engine_image"`
+	UIState        string `json:"ui_state" gorm:"column:ui_state"`
+	UIImage        string `json:"ui_image" gorm:"column:ui_image"`
+	StatusUpdated  int64  `json:"status_updated" gorm:"column:status_updated"`
 }
 
 func (*Server) TableName() string {

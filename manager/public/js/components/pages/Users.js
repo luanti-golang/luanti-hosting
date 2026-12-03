@@ -1,3 +1,4 @@
+import { format_time } from '../../util/format.js';
 import { get_users } from '../../api/user.js';
 
 export default {
@@ -5,9 +6,7 @@ export default {
 	mounted: async function() {
 		this.users = await get_users() || [];
 	},
-	methods: {
-		format_time: ts => ts ? new Date(ts * 1000).toLocaleString() : "-"
-	},
+	methods: { format_time },
 	template: /*html*/`
 	<h4><i class="fa fa-users"></i> Users</h4>
 	<table class="table table-striped">

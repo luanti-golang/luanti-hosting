@@ -3,6 +3,9 @@ import Login from './components/pages/Login.js';
 import Register from './components/pages/Register.js';
 import Profile from './components/pages/Profile.js';
 import Users from './components/pages/Users.js';
+import Nodes from './components/pages/Nodes.js';
+import NodeCreate from './components/pages/NodeCreate.js';
+import NodeDetail from './components/pages/NodeDetail.js';
 
 // meta.loggedIn: needs a session; meta.requiredRole: needs that role
 export default [{
@@ -16,5 +19,14 @@ export default [{
 	meta: { loggedIn: true }
 }, {
 	path: "/admin/users", component: Users,
+	meta: { requiredRole: "ADMIN" }
+}, {
+	path: "/admin/nodes", component: Nodes,
+	meta: { requiredRole: "ADMIN" }
+}, {
+	path: "/admin/nodes/create", component: NodeCreate,
+	meta: { requiredRole: "ADMIN" }
+}, {
+	path: "/admin/nodes/:id", component: NodeDetail, props: true,
 	meta: { requiredRole: "ADMIN" }
 }];

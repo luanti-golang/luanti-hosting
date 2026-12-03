@@ -47,9 +47,15 @@ func main() {
 		static = http.FileServer(http.FS(public.Webapp))
 	}
 
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	api := web.NewApi(repos, cfg, Version)
+	go api.Core().RunBackground(ctx)
+
 	srv := &http.Server{
 		Addr:              ":8080",
-		Handler:           web.NewApi(repos, cfg, Version).Router(static),
+		Handler:           api.Router(static),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
@@ -60,8 +66,6 @@ func main() {
 		}
 	}()
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	<-ctx.Done()
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

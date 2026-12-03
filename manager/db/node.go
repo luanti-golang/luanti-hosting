@@ -65,3 +65,19 @@ func (r *NodeRepository) MarkOffline(before int64) ([]*types.Node, error) {
 func (r *NodeRepository) Delete(id string) error {
 	return r.g.Delete(&types.Node{ID: id}).Error
 }
+
+// UpdateColumns writes only the given columns, so concurrent writers (heartbeat
+// vs. admin edits) don't overwrite each other's fields.
+func (r *NodeRepository) UpdateColumns(id string, cols map[string]any) error {
+	return r.g.Model(&types.Node{}).Where("id = ?", id).Updates(cols).Error
+}
+
+// RecordHeartbeat writes the heartbeat columns unless the node was disabled or
+// its secret revoked since the agent authenticated. It reports whether a row
+// was updated.
+func (r *NodeRepository) RecordHeartbeat(id string, cols map[string]any) (bool, error) {
+	res := r.g.Model(&types.Node{}).
+		Where("id = ? and state <> ? and token_hash <> ''", id, types.NodeStateDisabled).
+		Updates(cols)
+	return res.RowsAffected > 0, res.Error
+}

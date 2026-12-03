@@ -21,6 +21,11 @@ export default {
 			</router-link>
 			<ul class="navbar-nav me-auto">
 				<li class="nav-item" v-if="has_role('ADMIN')">
+					<router-link to="/admin/nodes" class="nav-link">
+						<i class="fa fa-server"></i> Nodes
+					</router-link>
+				</li>
+				<li class="nav-item" v-if="has_role('ADMIN')">
 					<router-link to="/admin/users" class="nav-link">
 						<i class="fa fa-users"></i> Users
 					</router-link>

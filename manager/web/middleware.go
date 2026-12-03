@@ -85,6 +85,21 @@ func LoggingMiddleware(next http.Handler) http.Handler {
 	})
 }
 
+// remoteIP is the address a request came from, as stored for a node (it ends
+// up in DNS). X-Forwarded-For counts only with TRUST_PROXY=true, i.e. when
+// the manager runs behind a reverse proxy that sets it; otherwise any client
+// could pick its own address.
+func (a *Api) remoteIP(r *http.Request) string {
+	if a.cfg.TrustProxy {
+		return clientIP(r)
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
 // clientIP returns the first X-Forwarded-For entry when set (behind a reverse
 // proxy), otherwise the connection's address. Use it for logs only, never for
 // access decisions: the header is client-controlled without a proxy.

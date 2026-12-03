@@ -31,6 +31,7 @@ type Config struct {
 	CookieSecure bool
 	Webdev       bool
 	AdminUsers   []string
+	TrustProxy   bool // trust X-Forwarded-For (manager behind a reverse proxy)
 
 	GithubOAuth  *OAuthConfig
 	DiscordOAuth *OAuthConfig
@@ -52,6 +53,7 @@ func NewConfig() *Config {
 		CookieSecure: os.Getenv("COOKIE_SECURE") != "false",
 		Webdev:       os.Getenv("WEBDEV") == "true",
 		AdminUsers:   splitList(os.Getenv("ADMIN_USERS")),
+		TrustProxy:   os.Getenv("TRUST_PROXY") == "true",
 
 		GithubOAuth:  &OAuthConfig{ClientID: os.Getenv("GITHUB_CLIENTID"), Secret: os.Getenv("GITHUB_SECRET")},
 		DiscordOAuth: &OAuthConfig{ClientID: os.Getenv("DISCORD_CLIENTID"), Secret: os.Getenv("DISCORD_SECRET")},

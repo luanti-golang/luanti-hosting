@@ -55,12 +55,19 @@ func NewApi(repos *db.Repositories, cfg *types.Config, version string) *Api {
 	return a
 }
 
+// Core returns the business logic, e.g. to start its background loop.
+func (a *Api) Core() *core.Core { return a.core }
+
 // Router builds all routes. static serves the frontend and gets every path the
 // API does not handle; nil leaves it out (tests).
 func (a *Api) Router(static http.Handler) *mux.Router {
 	r := mux.NewRouter()
 	r.Use(LoggingMiddleware)
 	r.HandleFunc("/healthz", a.Healthz).Methods(http.MethodGet)
+
+	// agents: bearer token, never cookies (registered before /api so the
+	// catch-all 404 below doesn't shadow it)
+	a.agentRoutes(r)
 
 	// public
 	api := r.PathPrefix("/api").Subrouter()
@@ -83,6 +90,14 @@ func (a *Api) Router(static http.Handler) *mux.Router {
 	admin := api.PathPrefix("/admin").Subrouter()
 	admin.Use(a.RequireRole(types.UserRoleAdmin))
 	admin.HandleFunc("/users", a.GetUsers).Methods(http.MethodGet)
+	admin.HandleFunc("/nodes", a.GetNodes).Methods(http.MethodGet)
+	admin.HandleFunc("/nodes", a.CreateNode).Methods(http.MethodPost)
+	admin.HandleFunc("/nodes/{id}", a.GetNode).Methods(http.MethodGet)
+	admin.HandleFunc("/nodes/{id}", a.UpdateNode).Methods(http.MethodPost)
+	admin.HandleFunc("/nodes/{id}", a.DeleteNode).Methods(http.MethodDelete)
+	admin.HandleFunc("/nodes/{id}/rotate-token", a.RotateNodeToken).Methods(http.MethodPost)
+	admin.HandleFunc("/nodes/{id}/disable", a.SetNodeDisabled(true)).Methods(http.MethodPost)
+	admin.HandleFunc("/nodes/{id}/enable", a.SetNodeDisabled(false)).Methods(http.MethodPost)
 
 	// unknown /api paths are 404 json, not the SPA
 	api.PathPrefix("/").HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

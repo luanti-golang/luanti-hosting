@@ -105,3 +105,14 @@ type ContainerState struct {
 	Restarts int    `json:"restarts"`
 	Image    string `json:"image"`
 }
+
+// ErrorResponse is the body of every non-2xx answer.
+type ErrorResponse struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+// AuthorizationHeader builds the bearer value agents send after registering.
+func AuthorizationHeader(agentID, secret string) string {
+	return "Bearer " + agentID + ":" + secret
+}

@@ -1,3 +1,4 @@
+import { format_time } from '../../util/format.js';
 import { get_profile } from '../../api/user.js';
 
 export default {
@@ -5,9 +6,7 @@ export default {
 	mounted: async function() {
 		this.user = await get_profile();
 	},
-	methods: {
-		format_time: ts => ts ? new Date(ts * 1000).toLocaleString() : "-"
-	},
+	methods: { format_time },
 	template: /*html*/`
 	<div class="card p-4" v-if="user">
 		<h4><i class="fa fa-user"></i> {{user.name}}</h4>

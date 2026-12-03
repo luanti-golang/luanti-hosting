@@ -1,0 +1,99 @@
+package web_test
+
+import (
+	"context"
+	"net"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/luanti-hosting/luanti-hosting/manager/core"
+	"github.com/luanti-hosting/luanti-hosting/manager/testutil"
+	"github.com/luanti-hosting/luanti-hosting/manager/types"
+	"github.com/luanti-hosting/luanti-hosting/manager/web"
+	"github.com/luanti-hosting/luanti-hosting/relay"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// TestRelayContract runs the real relay against the real manager router.
+func TestRelayContract(t *testing.T) {
+	repos := testutil.SetupRepos(t)
+	api := web.NewApi(repos, testConfig(), "test")
+	srv := httptest.NewServer(api.Router(nil))
+	defer srv.Close()
+
+	// free ports on this machine for the tunnel and the one public game port
+	ln, err := net.Listen("tcp", ":0")
+	require.NoError(t, err)
+	tunnelPort := ln.Addr().(*net.TCPAddr).Port
+	ln.Close()
+	uc, err := net.ListenUDP("udp", &net.UDPAddr{})
+	require.NoError(t, err)
+	gamePort := uc.LocalAddr().(*net.UDPAddr).Port
+	uc.Close()
+
+	c := api.Core()
+	rl, token, err := c.CreateRelay(&core.RelaySettings{
+		Name: "contract", PortRangeStart: gamePort, PortRangeEnd: gamePort, TunnelPort: tunnelPort,
+	}, "admin")
+	require.NoError(t, err)
+	node, _, err := c.CreateNode(&core.NodeSettings{Name: "behind", MaxServers: 5, PortRangeStart: 30000, PortRangeEnd: 30099}, "admin")
+	require.NoError(t, err)
+	// as if its agent had registered
+	require.NoError(t, repos.NodeRepo.UpdateColumns(node.ID, map[string]any{"state": types.NodeStateOnline}))
+	_, err = c.AssignNodeRelay(node.ID, rl.ID, "admin")
+	require.NoError(t, err)
+	u, err := c.CreateUser("carol", "", "", types.UserTypeLocal)
+	require.NoError(t, err)
+	s, err := c.CreateServer(u.ID, u.Name, &core.ServerCreate{Name: "w", DNSName: "world", NodeID: node.ID, EngineVersion: "5.12.0", UIVersion: "1.80"})
+	require.NoError(t, err)
+
+	cfg := &relay.Config{
+		ManagerURL:        srv.URL,
+		RelayID:           rl.ID,
+		RelayToken:        token,
+		DataDir:           t.TempDir(),
+		TunnelPort:        tunnelPort,
+		HTTPListen:        "127.0.0.1:0",
+		TraefikListen:     "127.0.0.1:0",
+		PollInterval:      20 * time.Millisecond,
+		HeartbeatInterval: 20 * time.Millisecond,
+	}
+	run := func(cond func() bool) *relay.Relay {
+		r := relay.New(cfg, "1.2.3")
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error)
+		go func() { done <- r.Run(ctx) }()
+		assert.Eventually(t, cond, 5*time.Second, 10*time.Millisecond)
+		cancel()
+		require.NoError(t, <-done)
+		return r
+	}
+
+	// registers, comes online, applies the desired state and reports the route
+	r := run(func() bool {
+		cur, err := repos.RelayRepo.GetByID(rl.ID)
+		require.NoError(t, err)
+		sv, err := repos.ServerRepo.GetByID(s.ID)
+		require.NoError(t, err)
+		return cur.State == types.RelayStateOnline && cur.RevisionApplied == cur.DesiredRevision &&
+			sv.RelayState == types.RelayRouteOK
+	})
+	cur, err := repos.RelayRepo.GetByID(rl.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "1.2.3", cur.RelayVersion)
+	assert.Equal(t, r.Fingerprint(), cur.TunnelCertFingerprint)
+	assert.Equal(t, "127.0.0.1", cur.PublicIPv4)
+	n, err := repos.NodeRepo.GetByID(node.ID)
+	require.NoError(t, err)
+	assert.False(t, n.TunnelConnected, "no agent dialed in")
+
+	// a restart reuses the stored secret: the registration token is spent
+	require.NoError(t, repos.RelayRepo.UpdateColumns(rl.ID, map[string]any{"last_seen": 0}))
+	run(func() bool {
+		cur, err := repos.RelayRepo.GetByID(rl.ID)
+		require.NoError(t, err)
+		return cur.LastSeen > 0
+	})
+}

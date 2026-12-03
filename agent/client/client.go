@@ -1,4 +1,5 @@
-// Package client talks to the manager's agent API (agentapi.BasePath).
+// Package client talks to the manager's agent API (agentapi.BasePath). Its
+// Base is shared with the relay's client.
 package client
 
 import (
@@ -35,45 +36,68 @@ func StatusCode(err error) int {
 	return 0
 }
 
+// Base is a JSON client for one of the manager's versioned machine APIs: it
+// sends the protocol header, the bearer value and maps error answers.
+type Base struct {
+	baseURL        string
+	http           *http.Client
+	auth           string
+	protocolHeader string
+	protocol       string
+}
+
+// NewBase creates a client for the API below basePath of the manager at baseURL.
+func NewBase(baseURL, basePath, protocolHeader string, protocolVersion int) *Base {
+	return &Base{
+		baseURL:        strings.TrimRight(baseURL, "/") + basePath,
+		http:           &http.Client{Timeout: 30 * time.Second},
+		protocolHeader: protocolHeader,
+		protocol:       strconv.Itoa(protocolVersion),
+	}
+}
+
+// SetAuthorization sets the Authorization value sent on authenticated calls.
+func (c *Base) SetAuthorization(v string) {
+	c.auth = v
+}
+
+// Client is the agent's client.
 type Client struct {
-	baseURL string
-	http    *http.Client
-	auth    string
+	*Base
 }
 
 // New creates a client for the manager at baseURL, e.g. https://hosting.example.
 func New(baseURL string) *Client {
-	return &Client{
-		baseURL: strings.TrimRight(baseURL, "/") + agentapi.BasePath,
-		http:    &http.Client{Timeout: 30 * time.Second},
-	}
+	return &Client{NewBase(baseURL, agentapi.BasePath, agentapi.ProtocolHeader, agentapi.ProtocolVersion)}
 }
 
 // SetCredentials sets the agent id and secret sent on every authenticated call.
 func (c *Client) SetCredentials(agentID, secret string) {
-	c.auth = agentapi.AuthorizationHeader(agentID, secret)
+	c.SetAuthorization(agentapi.AuthorizationHeader(agentID, secret))
 }
 
 func (c *Client) Register(ctx context.Context, req *agentapi.RegisterRequest) (*agentapi.RegisterResponse, error) {
 	resp := &agentapi.RegisterResponse{}
-	return resp, c.call(ctx, http.MethodPost, "/register", false, req, resp)
+	return resp, c.Call(ctx, http.MethodPost, "/register", false, req, resp)
 }
 
 func (c *Client) Heartbeat(ctx context.Context, req *agentapi.HeartbeatRequest) (*agentapi.HeartbeatResponse, error) {
 	resp := &agentapi.HeartbeatResponse{}
-	return resp, c.call(ctx, http.MethodPost, "/heartbeat", true, req, resp)
+	return resp, c.Call(ctx, http.MethodPost, "/heartbeat", true, req, resp)
 }
 
 func (c *Client) DesiredState(ctx context.Context) (*agentapi.DesiredState, error) {
 	resp := &agentapi.DesiredState{}
-	return resp, c.call(ctx, http.MethodGet, "/desired-state", true, nil, resp)
+	return resp, c.Call(ctx, http.MethodGet, "/desired-state", true, nil, resp)
 }
 
 func (c *Client) Status(ctx context.Context, report *agentapi.StatusReport) error {
-	return c.call(ctx, http.MethodPost, "/status", true, report, nil)
+	return c.Call(ctx, http.MethodPost, "/status", true, report, nil)
 }
 
-func (c *Client) call(ctx context.Context, method, path string, authed bool, body, out any) error {
+// Call sends body as JSON to path and decodes the answer into out, if both
+// are set. authed calls carry the Authorization value.
+func (c *Base) Call(ctx context.Context, method, path string, authed bool, body, out any) error {
 	var rd io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
@@ -86,13 +110,13 @@ func (c *Client) call(ctx context.Context, method, path string, authed bool, bod
 	if err != nil {
 		return err
 	}
-	req.Header.Set(agentapi.ProtocolHeader, strconv.Itoa(agentapi.ProtocolVersion))
+	req.Header.Set(c.protocolHeader, c.protocol)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	if authed {
 		if c.auth == "" {
-			return errors.New("no agent credentials set")
+			return errors.New("no credentials set")
 		}
 		req.Header.Set("Authorization", c.auth)
 	}

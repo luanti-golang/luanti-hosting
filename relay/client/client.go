@@ -1,0 +1,47 @@
+// Package client talks to the manager's relay API (agentapi.RelayBasePath).
+// It shares the request and error handling with the agent's client.
+package client
+
+import (
+	"context"
+	"net/http"
+
+	agentclient "github.com/luanti-hosting/luanti-hosting/agent/client"
+	"github.com/luanti-hosting/luanti-hosting/agentapi"
+)
+
+// StatusCode returns the HTTP status of a manager error in err's chain, or 0.
+var StatusCode = agentclient.StatusCode
+
+type Client struct {
+	*agentclient.Base
+}
+
+// New creates a client for the manager at baseURL, e.g. https://hosting.example.
+func New(baseURL string) *Client {
+	return &Client{agentclient.NewBase(baseURL, agentapi.RelayBasePath, agentapi.RelayProtocolHeader, agentapi.RelayProtocolVersion)}
+}
+
+// SetCredentials sets the relay id and secret sent on every authenticated call.
+func (c *Client) SetCredentials(relayID, secret string) {
+	c.SetAuthorization(agentapi.RelayAuthorizationHeader(relayID, secret))
+}
+
+func (c *Client) Register(ctx context.Context, req *agentapi.RelayRegisterRequest) (*agentapi.RelayRegisterResponse, error) {
+	resp := &agentapi.RelayRegisterResponse{}
+	return resp, c.Call(ctx, http.MethodPost, "/register", false, req, resp)
+}
+
+func (c *Client) Heartbeat(ctx context.Context, req *agentapi.RelayHeartbeatRequest) (*agentapi.RelayHeartbeatResponse, error) {
+	resp := &agentapi.RelayHeartbeatResponse{}
+	return resp, c.Call(ctx, http.MethodPost, "/heartbeat", true, req, resp)
+}
+
+func (c *Client) DesiredState(ctx context.Context) (*agentapi.RelayDesiredState, error) {
+	resp := &agentapi.RelayDesiredState{}
+	return resp, c.Call(ctx, http.MethodGet, "/desired-state", true, nil, resp)
+}
+
+func (c *Client) Status(ctx context.Context, report *agentapi.RelayStatusReport) error {
+	return c.Call(ctx, http.MethodPost, "/status", true, report, nil)
+}

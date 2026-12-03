@@ -1,4 +1,4 @@
-# dev environment: postgres, manager, and a local agent using the host docker socket
+# dev environment: postgres, manager, a local agent using the host docker socket, and a local relay
 services:
   ui:
     # installs the frontend dependencies, then rebuilds manager/public/dist on every change
@@ -71,6 +71,37 @@ services:
       - manager
     command: ["go", "run", "./cmd/agent"]
 
+  relay:
+    image: golang:1.26
+    profiles: ["relay"] # start with: docker compose --profile relay up relay
+    volumes:
+      - ".:/src"
+      - "go_dir:/go"
+      - "go_cache:/root/.cache"
+      - "relay_data:/data"
+    working_dir: /src
+    environment:
+      MANAGER_URL: http://manager:8080
+      RELAY_ID: ${RELAY_ID:-}
+      RELAY_TOKEN: ${RELAY_TOKEN:-}
+      PUBLIC_IPV4: 127.0.0.1
+      TUNNEL_PORT: 7400
+      # published below so the proxy can be tried with: curl -H 'Host: <fqdn>' localhost:7480
+      HTTP_LISTEN: 0.0.0.0:7480
+      TRAEFIK_LISTEN: 0.0.0.0:7481
+      LOGLEVEL: debug
+      NO_PROXY: "localhost,manager"
+      no_proxy: "localhost,manager"
+    ports:
+      - "7400:7400/tcp"
+      - "7400:7400/udp"
+      - "40000-40009:40000-40009/udp"
+      - "127.0.0.1:7480:7480"
+      - "127.0.0.1:7481:7481"
+    depends_on:
+      - manager
+    command: ["go", "run", "./cmd/relay"]
+
   integration-test:
     image: golang:1.26
     profiles: ["test"] # run with: docker compose run --rm integration-test
@@ -94,3 +125,4 @@ volumes:
   postgres: {}
   go_dir: {}
   go_cache: {}
+  relay_data: {}

@@ -40,7 +40,7 @@ func TestClient(t *testing.T) {
 
 	c := client.New(srv.URL + "/")
 	_, err := c.Heartbeat(ctx, &agentapi.HeartbeatRequest{})
-	assert.ErrorContains(t, err, "no agent credentials")
+	assert.ErrorContains(t, err, "no credentials")
 
 	reg, err := c.Register(ctx, &agentapi.RegisterRequest{AgentID: "id", RegistrationToken: "tok"})
 	require.NoError(t, err)

@@ -1,0 +1,225 @@
+package relay_test
+
+import (
+	"context"
+	"encoding/json"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strconv"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/luanti-hosting/luanti-hosting/agentapi"
+	"github.com/luanti-hosting/luanti-hosting/relay"
+	"github.com/luanti-hosting/luanti-hosting/relay/traefik"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// fakeManager serves the relay API with a fixed desired state.
+type fakeManager struct {
+	mu         sync.Mutex
+	registered []agentapi.RelayRegisterRequest
+	heartbeats []agentapi.RelayHeartbeatRequest
+	reports    []agentapi.RelayStatusReport
+	desired    agentapi.RelayDesiredState
+	rejectAuth bool
+}
+
+func (m *fakeManager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if r.Header.Get(agentapi.RelayProtocolHeader) != strconv.Itoa(agentapi.RelayProtocolVersion) {
+		w.WriteHeader(http.StatusUpgradeRequired)
+		return
+	}
+	if r.URL.Path != agentapi.RelayBasePath+"/register" &&
+		(m.rejectAuth || r.Header.Get("Authorization") != agentapi.RelayAuthorizationHeader("relay-1", "s3cret")) {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	switch r.URL.Path {
+	case agentapi.RelayBasePath + "/register":
+		req := agentapi.RelayRegisterRequest{}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.RegistrationToken != "reg-token" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		m.registered = append(m.registered, req)
+		_ = json.NewEncoder(w).Encode(&agentapi.RelayRegisterResponse{RelaySecret: "s3cret"})
+	case agentapi.RelayBasePath + "/heartbeat":
+		req := agentapi.RelayHeartbeatRequest{}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		m.heartbeats = append(m.heartbeats, req)
+		_ = json.NewEncoder(w).Encode(&agentapi.RelayHeartbeatResponse{DesiredRevision: m.desired.Revision})
+	case agentapi.RelayBasePath + "/desired-state":
+		_ = json.NewEncoder(w).Encode(&m.desired)
+	case agentapi.RelayBasePath + "/status":
+		rep := agentapi.RelayStatusReport{}
+		_ = json.NewDecoder(r.Body).Decode(&rep)
+		m.reports = append(m.reports, rep)
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		w.WriteHeader(http.StatusNotFound)
+	}
+}
+
+func (m *fakeManager) lastReport() *agentapi.RelayStatusReport {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.reports) == 0 {
+		return nil
+	}
+	r := m.reports[len(m.reports)-1]
+	return &r
+}
+
+func freeTCP(t *testing.T) int {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer ln.Close()
+	return ln.Addr().(*net.TCPAddr).Port
+}
+
+func freeUDP(t *testing.T) int {
+	c, err := net.ListenUDP("udp", &net.UDPAddr{})
+	require.NoError(t, err)
+	defer c.Close()
+	return c.LocalAddr().(*net.UDPAddr).Port
+}
+
+func TestRelay(t *testing.T) {
+	takenUDP, err := net.ListenUDP("udp", &net.UDPAddr{})
+	require.NoError(t, err)
+	defer takenUDP.Close()
+	freePort, takenPort := freeUDP(t), takenUDP.LocalAddr().(*net.UDPAddr).Port
+	tunnelPort := freeTCP(t)
+
+	m := &fakeManager{desired: agentapi.RelayDesiredState{
+		Revision:   3,
+		TunnelPort: tunnelPort,
+		Nodes:      []agentapi.RelayNode{{NodeID: "n1"}},
+		UDPRoutes: []agentapi.UDPRoute{
+			{ServerID: "s1", PublicPort: freePort, NodeID: "n1", TargetPort: 30000},
+			{ServerID: "s2", PublicPort: takenPort, NodeID: "n1", TargetPort: 30001},
+		},
+		HTTPRoutes: []agentapi.HTTPRoute{{ServerID: "s1", FQDN: "world.luanti.example", NodeID: "n1", TargetPort: 30000}},
+	}}
+	mgr := httptest.NewServer(m)
+	defer mgr.Close()
+
+	traefikAddr := "127.0.0.1:" + strconv.Itoa(freeTCP(t))
+	cfg := &relay.Config{
+		ManagerURL:        mgr.URL,
+		RelayID:           "relay-1",
+		RelayToken:        "reg-token",
+		DataDir:           t.TempDir(),
+		PublicIPv4:        "198.51.100.1",
+		TunnelPort:        freeTCP(t),
+		HTTPListen:        "127.0.0.1:" + strconv.Itoa(freeTCP(t)),
+		TraefikListen:     traefikAddr,
+		PollInterval:      20 * time.Millisecond,
+		HeartbeatInterval: 20 * time.Millisecond,
+	}
+
+	run := func(check func(r *relay.Relay)) {
+		r := relay.New(cfg, "1.2.3")
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error)
+		go func() { done <- r.Run(ctx) }()
+		check(r)
+		cancel()
+		require.NoError(t, <-done)
+	}
+
+	var fp string
+	run(func(r *relay.Relay) {
+		require.Eventually(t, func() bool { return m.lastReport() != nil }, 5*time.Second, 10*time.Millisecond)
+		fp = r.Fingerprint()
+
+		rep := m.lastReport()
+		assert.Equal(t, int64(3), rep.RevisionApplied)
+		assert.Equal(t, []agentapi.TunnelState{{NodeID: "n1"}}, rep.Nodes)
+		require.Len(t, rep.Routes, 2)
+		assert.Equal(t, agentapi.RouteStatus{ServerID: "s1", State: "OK"}, rep.Routes[0])
+		assert.Equal(t, "s2", rep.Routes[1].ServerID)
+		assert.Equal(t, "ERROR", rep.Routes[1].State)
+		assert.Contains(t, rep.Routes[1].Message, "address already in use")
+
+		// the desired tunnel port took over from TUNNEL_PORT
+		c, err := net.Dial("tcp", "127.0.0.1:"+strconv.Itoa(tunnelPort))
+		require.NoError(t, err)
+		c.Close()
+
+		// Traefik's provider endpoint has the route
+		resp, err := http.Get("http://" + traefikAddr + traefik.Path)
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		tc := &traefik.Config{}
+		require.NoError(t, json.NewDecoder(resp.Body).Decode(tc))
+		assert.Equal(t, "Host(`world.luanti.example`)", tc.HTTP.Routers["server-s1"].Rule)
+
+		// the proxy answers 502 while the node is not connected
+		req, _ := http.NewRequest("GET", "http://"+cfg.HTTPListen+"/", nil)
+		req.Host = "world.luanti.example"
+		resp2, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		resp2.Body.Close()
+		assert.Equal(t, 502, resp2.StatusCode)
+	})
+
+	m.mu.Lock()
+	require.Len(t, m.registered, 1)
+	assert.Equal(t, agentapi.RelayRegisterRequest{
+		RelayID: "relay-1", RegistrationToken: "reg-token", RelayVersion: "1.2.3",
+		PublicIPv4: "198.51.100.1", TunnelCertFingerprint: fp,
+	}, m.registered[0])
+	require.NotEmpty(t, m.heartbeats)
+	assert.Equal(t, fp, m.heartbeats[0].TunnelCertFingerprint)
+	m.reports = nil
+	m.mu.Unlock()
+	st, err := os.Stat(cfg.DataDir + "/relay/credentials.json")
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), st.Mode().Perm())
+
+	// a restart keeps the secret and the certificate; the port is free now
+	takenUDP.Close()
+	run(func(r *relay.Relay) {
+		require.Eventually(t, func() bool {
+			rep := m.lastReport()
+			return rep != nil && len(rep.Routes) == 2 && rep.Routes[1].State == "OK"
+		}, 5*time.Second, 10*time.Millisecond)
+		assert.Equal(t, fp, r.Fingerprint())
+	})
+	m.mu.Lock()
+	assert.Len(t, m.registered, 1, "no second registration")
+	m.mu.Unlock()
+}
+
+func TestRelayNeedsToken(t *testing.T) {
+	cfg := &relay.Config{ManagerURL: "http://127.0.0.1:1", RelayID: "r", DataDir: t.TempDir()}
+	err := relay.New(cfg, "1").Run(t.Context())
+	assert.ErrorContains(t, err, "RELAY_TOKEN is empty")
+}
+
+func TestConfigFromEnv(t *testing.T) {
+	t.Setenv("MANAGER_URL", "https://hosting.example")
+	t.Setenv("RELAY_ID", "r1")
+	t.Setenv("TUNNEL_PORT", "7500")
+	cfg, err := relay.ConfigFromEnv()
+	require.NoError(t, err)
+	assert.Equal(t, 7500, cfg.TunnelPort)
+	assert.Equal(t, "/data", cfg.DataDir)
+	assert.Equal(t, relay.DefaultHTTPListen, cfg.HTTPListen)
+	assert.Equal(t, relay.DefaultTraefikListen, cfg.TraefikListen)
+
+	t.Setenv("TUNNEL_PORT", "nope")
+	t.Setenv("RELAY_ID", "")
+	_, err = relay.ConfigFromEnv()
+	assert.ErrorContains(t, err, "TUNNEL_PORT")
+	assert.ErrorContains(t, err, "RELAY_ID is required")
+}

@@ -1,17 +1,22 @@
 # luanti-hosting
 
-Manager + agent for hosting Luanti servers on your own docker hosts.
+Manager, agent and relay for hosting Luanti servers on your own docker hosts.
 The architecture plan and implementation progress: [plans/luanti-hosting-architecture.md](plans/luanti-hosting-architecture.md).
 
 - `cmd/manager`, `manager/`: web UI, user/admin API, agent API (PostgreSQL)
 - `cmd/agent`, `agent/`: runs on each docker node, pulls desired state from the manager
-- `agentapi/`: shared REST contract between both
+- `cmd/relay`, `relay/`: public entry point for nodes behind NAT: forwards game traffic (UDP) and
+  mtui (HTTP, behind Traefik) through a mutual-TLS tunnel the node's agent opens
+- `agentapi/`: shared REST contracts (manager <-> agent, manager <-> relay)
+- `tunnelproto/`: wire format of the agent <-> relay tunnel
 
 ## Development
 
 ```sh
 docker compose up                          # postgres + manager on :8080
 docker compose --profile agent up agent    # local agent (needs AGENT_ID/AGENT_TOKEN)
+docker compose --profile relay up relay    # local relay (needs RELAY_ID/RELAY_TOKEN; create it with
+                                           # tunnel port 7400 and public ports 40000-40009)
 docker compose run --rm integration-test   # tests against postgres
 ```
 

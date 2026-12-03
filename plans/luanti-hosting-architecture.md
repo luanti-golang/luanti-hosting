@@ -118,7 +118,7 @@ Patterns carried over from mt-hosting-manager:
   - the install command always adds `--add-host host.docker.internal:host-gateway`, so the agent can reach the ports mtui and the engine publish on the host
   - on first use the agent generates a self-signed tunnel certificate (ECDSA P-256), keeps the key in `/data/agent/tunnel.key`, and reports only the certificate's SHA-256 fingerprint in the heartbeat. The manager passes the fingerprint on to the relay.
   - it dials the relay's tunnel endpoint (`TCP` and `UDP` on the same port, e.g. 7400) over **TLS 1.3 with mutual authentication**: it presents its own certificate and accepts the relay only if the relay's certificate matches the fingerprint from the desired state. It keeps the connection open and reconnects with backoff.
-  - **HTTP:** the relay opens a yamux stream per incoming request, with a header naming the server. The agent pipes the stream to `host.docker.internal:{port}` (TCP, mtui) without looking at the HTTP inside.
+  - **HTTP:** the relay opens a yamux stream per upstream connection, with a header naming the server (`version(1) kind(1) len(1) server_id`). The agent looks the port up in its own desired state, answers with one result byte (OK, unknown server, dial failed) and then pipes the stream to `host.docker.internal:{port}` (TCP, mtui) without looking at the HTTP inside.
   - **UDP:** datagrams arrive on the agent's UDP channel with a `{server, session}` header. The agent keeps one local UDP socket per session, sends the payload to `host.docker.internal:{port}` (the engine), and sends replies back with the same header. Sessions expire after 120s without traffic.
   - removing the relay from the node closes the tunnel
 
@@ -136,14 +136,16 @@ Patterns carried over from mt-hosting-manager:
 - Same lifecycle as the agent: **register** on first start, save the secret to `/data/relay/credentials.json`, then a heartbeat loop and a reconcile loop that polls desired state (§4a).
 - **Tunnel TLS:**
   - the tunnel's TCP connection is **TLS 1.3 with mutual authentication**, using self-signed certificates pinned through the manager. This needs no public CA and no coupling to Traefik's certificates.
-  - the relay generates its tunnel certificate on first start (key in `/data/relay/tunnel.key`) and reports the SHA-256 fingerprint at registration and in every heartbeat. Agents get it in their desired state.
+  - the relay generates its tunnel certificate on first start (key and certificate in one PEM file, `/data/relay/tunnel.key`) and reports the SHA-256 fingerprint at registration and in every heartbeat. Agents get it in their desired state.
   - the agent's certificate fingerprint arrives at the relay through its desired state. The relay accepts a TLS client only if its certificate fingerprint belongs to a node assigned to this relay, and so knows which node is connecting. No separate tunnel secret is needed.
   - **key loss or rotation:** if either side's key is regenerated (e.g. lost `/data`), the new fingerprint reaches the manager over the side's authenticated heartbeat, and the manager updates the other side's desired state. The tunnel reconnects after one poll interval.
 - **Tunnel server:** accepts agent connections on `TCP 7400` (TLS as above). HTTP requests travel as yamux streams inside this TLS connection. Game datagrams use a separate UDP channel on `UDP 7400`, so a lost packet never holds up the ones behind it, which a TCP tunnel would do.
 - **UDP channel:**
   - when the TLS connection is set up, the relay sends a random 32-byte key for this connection over it.
+  - the key travels in a **hello** the relay writes right after the TLS handshake (magic `LHT`, version, a random 8-byte connection id, the 32-byte key); then yamux starts on the connection, with the relay as the side that opens streams.
   - each datagram carries a truncated HMAC-SHA256 (16 bytes) keyed with it. The relay drops datagrams with a bad MAC, so nobody can inject or redirect game traffic by spoofing the agent's address.
-  - the agent registers its UDP source address with its first authenticated datagram and keeps the NAT mapping open with a keepalive every 15s. A new MAC-valid source address (the NAT mapping changed) replaces the old one.
+  - datagram layout (`tunnelproto`): `type(1) conn_id(8) seq(8) [session(4) len(1) server_id payload] mac(16)`. The type carries the direction (agent data/keepalive, relay data/keepalive-ack), so a datagram cannot be reflected; the connection id picks the key; `seq` counts up per sender.
+  - the agent registers its UDP source address with its first authenticated datagram and keeps the NAT mapping open with a keepalive every 15s, which the relay acknowledges. A new MAC-valid source address (the NAT mapping changed) replaces the old one only if its `seq` is higher than any seen before, so a recorded datagram replayed from elsewhere cannot redirect traffic.
   - the datagrams themselves are **not encrypted**. The Luanti protocol is unencrypted on a direct connection as well, so this leaves game traffic no more exposed than without a relay. DTLS could be added later if that changes.
 - **UDP forwarding:** per public port, the relay keeps a session for each player address (`ip:port`) with a session id. Datagrams from the player go to the agent as `{server, session, payload}`, and replies from the agent go back to that player from the same public port. Sessions expire after 120s without traffic.
 - **HTTP forwarding:** a Go `httputil.ReverseProxy` on `127.0.0.1:7480` whose transport opens a yamux stream to the right agent instead of a TCP connection. It keeps Traefik's `X-Forwarded-For`/`X-Forwarded-Proto` headers and supports WebSocket upgrades (mtui uses them). An unknown `Host` or a disconnected node returns 502.
@@ -286,7 +288,7 @@ Patterns carried over from mt-hosting-manager:
 
 **After the MVP: relays**
 8. [x] **Manager:** relay table and migration, admin-only relay CRUD and registration (`/api/admin/relays`), relay API, relay port allocation, node assignment, the generated compose file, DNS for relayed servers, admin UI pages.
-9. [ ] **Relay v1:** register, heartbeat, tunnel certificate, TLS tunnel server, UDP channel with MAC, UDP listeners and sessions, plain HTTP reverse proxy over the tunnel, Traefik HTTP-provider endpoint, status reporting.
+9. [x] **Relay v1:** register, heartbeat, tunnel certificate, TLS tunnel server, UDP channel with MAC, UDP listeners and sessions, plain HTTP reverse proxy over the tunnel, Traefik HTTP-provider endpoint, status reporting.
 10. [ ] **Agent relayed mode:** tunnel certificate, mutual-TLS tunnel client (HTTP streams and UDP sessions), reconnect with backoff, `host-gateway` in the install command.
 
 **After the relays: Postgres storage and backups** (§10)

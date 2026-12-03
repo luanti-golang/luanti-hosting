@@ -1,0 +1,249 @@
+// Package agent runs on a node: it registers with the manager, sends
+// heartbeats and converges the node's docker state towards the desired state.
+package agent
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/luanti-hosting/luanti-hosting/agent/client"
+	"github.com/luanti-hosting/luanti-hosting/agent/docker"
+	"github.com/luanti-hosting/luanti-hosting/agentapi"
+	"github.com/sirupsen/logrus"
+)
+
+const maxBackoff = 5 * time.Minute
+
+// Docker is the part of the docker daemon the agent uses.
+type Docker interface {
+	Version(ctx context.Context) (string, error)
+	EnsureNetwork(ctx context.Context, name string) error
+	ListManaged(ctx context.Context) ([]agentapi.ManagedContainer, error)
+}
+
+type Agent struct {
+	cfg     *Config
+	version string
+	api     *client.Client
+	docker  Docker
+
+	mu       sync.Mutex
+	revision int64 // last desired revision the manager announced
+
+	trigger chan struct{} // wakes the reconcile loop early
+}
+
+func New(cfg *Config, version string, d Docker) *Agent {
+	return &Agent{
+		cfg:     cfg,
+		version: version,
+		api:     client.New(cfg.ManagerURL),
+		docker:  d,
+		trigger: make(chan struct{}, 1),
+	}
+}
+
+// Run registers if needed, then heartbeats and reconciles until ctx ends.
+func (a *Agent) Run(ctx context.Context) error {
+	creds, err := a.ensureRegistered(ctx)
+	if err != nil {
+		return err
+	}
+	a.api.SetCredentials(creds.AgentID, creds.Secret)
+
+	var wg sync.WaitGroup
+	wg.Go(func() { a.heartbeatLoop(ctx) })
+	wg.Go(func() { a.reconcileLoop(ctx) })
+	wg.Wait()
+	return nil
+}
+
+// ensureRegistered returns stored credentials, or registers with AGENT_TOKEN
+// and stores the result. It retries until it succeeds or ctx ends.
+func (a *Agent) ensureRegistered(ctx context.Context) (*Credentials, error) {
+	creds, err := LoadCredentials(a.cfg.DataDir)
+	if err != nil {
+		return nil, err
+	}
+	if creds.usableFor(a.cfg) {
+		logrus.Debug("using stored agent credentials")
+		return creds, nil
+	}
+	if a.cfg.AgentToken == "" {
+		return nil, errors.New("not registered yet and AGENT_TOKEN is empty: run the install command from the manager")
+	}
+
+	var backoff time.Duration
+	for {
+		creds, err = a.register(ctx)
+		if err == nil {
+			return creds, nil
+		}
+		backoff = nextBackoff(backoff)
+		logrus.WithError(err).WithField("retry_in", backoff).Error(describe("registration failed", err))
+		if !sleep(ctx, backoff) {
+			return nil, ctx.Err()
+		}
+	}
+}
+
+func (a *Agent) register(ctx context.Context) (*Credentials, error) {
+	dockerVersion, err := a.docker.Version(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("docker: %w", err)
+	}
+	resp, err := a.api.Register(ctx, &agentapi.RegisterRequest{
+		AgentID:           a.cfg.AgentID,
+		RegistrationToken: a.cfg.AgentToken,
+		AgentVersion:      a.version,
+		DockerVersion:     dockerVersion,
+		IPv4:              a.cfg.PublicIPv4,
+		IPv6:              a.cfg.PublicIPv6,
+	})
+	if err != nil {
+		return nil, err
+	}
+	creds := &Credentials{
+		AgentID:                 a.cfg.AgentID,
+		Secret:                  resp.AgentSecret,
+		RegistrationTokenSHA256: tokenFingerprint(a.cfg.AgentToken),
+	}
+	if err = SaveCredentials(a.cfg.DataDir, creds); err != nil {
+		// the token is spent: without the file the node needs a new install command
+		return nil, fmt.Errorf("registered, but saving the credentials failed (rotate the node's token in the manager): %w", err)
+	}
+	logrus.WithField("agent_id", creds.AgentID).Info("registered with the manager")
+	return creds, nil
+}
+
+func (a *Agent) heartbeatLoop(ctx context.Context) {
+	var backoff time.Duration
+	for {
+		wait := a.cfg.HeartbeatInterval
+		if err := a.heartbeat(ctx); err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			backoff = nextBackoff(backoff)
+			wait = min(max(backoff, wait), maxBackoff)
+			logrus.WithError(err).WithField("retry_in", wait).Error(describe("heartbeat failed", err))
+		} else {
+			backoff = 0
+		}
+		if !sleep(ctx, wait) {
+			return
+		}
+	}
+}
+
+func (a *Agent) heartbeat(ctx context.Context) error {
+	containers, err := a.docker.ListManaged(ctx)
+	if err != nil {
+		// still report in: the node is alive even if docker is not
+		logrus.WithError(err).Warn("listing containers failed")
+	}
+	if containers == nil {
+		containers = []agentapi.ManagedContainer{}
+	}
+	resp, err := a.api.Heartbeat(ctx, &agentapi.HeartbeatRequest{
+		AgentVersion: a.version,
+		IPv4:         a.cfg.PublicIPv4,
+		IPv6:         a.cfg.PublicIPv6,
+		DiskFree:     diskFree(a.cfg.DataDir),
+		Containers:   containers,
+	})
+	if err != nil {
+		return err
+	}
+
+	a.mu.Lock()
+	changed := resp.DesiredRevision != a.revision
+	a.revision = resp.DesiredRevision
+	a.mu.Unlock()
+	if changed {
+		logrus.WithField("revision", resp.DesiredRevision).Debug("desired revision changed")
+		a.wake()
+	}
+	return nil
+}
+
+func (a *Agent) wake() {
+	select {
+	case a.trigger <- struct{}{}:
+	default:
+	}
+}
+
+func (a *Agent) reconcileLoop(ctx context.Context) {
+	t := time.NewTicker(a.cfg.PollInterval)
+	defer t.Stop()
+	for {
+		if err := a.reconcile(ctx); err != nil && ctx.Err() == nil {
+			logrus.WithError(err).Error("reconcile failed")
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		case <-a.trigger:
+		}
+	}
+}
+
+// reconcile converges the node. So far that is the node bootstrap; fetching
+// the desired state and managing the servers' containers build on it.
+func (a *Agent) reconcile(ctx context.Context) error {
+	return a.bootstrap(ctx)
+}
+
+// bootstrap prepares the node itself. It is idempotent and runs on every
+// reconcile, so it also repairs a network that was removed by hand.
+func (a *Agent) bootstrap(ctx context.Context) error {
+	return a.docker.EnsureNetwork(ctx, docker.NetworkName)
+}
+
+// describe adds a hint for the answers an admin has to act on.
+func describe(msg string, err error) string {
+	switch client.StatusCode(err) {
+	case http.StatusUnauthorized:
+		return msg + ": credentials rejected; the token may be expired or rotated, run the node's current install command"
+	case http.StatusForbidden:
+		return msg + ": the node is disabled in the manager"
+	case http.StatusUpgradeRequired:
+		return msg + ": this agent is outdated, update its image"
+	}
+	return msg
+}
+
+func nextBackoff(d time.Duration) time.Duration {
+	if d == 0 {
+		return time.Second
+	}
+	return min(2*d, maxBackoff)
+}
+
+// sleep waits for d and returns false if ctx ended first.
+func sleep(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
+// diskFree returns the bytes available to the agent below dir, or 0.
+func diskFree(dir string) int64 {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(dir, &st); err != nil {
+		return 0
+	}
+	return int64(st.Bavail) * int64(st.Bsize)
+}

@@ -1,0 +1,112 @@
+// Package client talks to the manager's agent API (agentapi.BasePath).
+package client
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/luanti-hosting/luanti-hosting/agentapi"
+)
+
+// APIError is a non-2xx answer from the manager.
+type APIError struct {
+	StatusCode int
+	Message    string
+}
+
+func (e *APIError) Error() string {
+	return fmt.Sprintf("manager answered %d: %s", e.StatusCode, e.Message)
+}
+
+// StatusCode returns the HTTP status of an APIError in err's chain, or 0.
+func StatusCode(err error) int {
+	var apiErr *APIError
+	if errors.As(err, &apiErr) {
+		return apiErr.StatusCode
+	}
+	return 0
+}
+
+type Client struct {
+	baseURL string
+	http    *http.Client
+	auth    string
+}
+
+// New creates a client for the manager at baseURL, e.g. https://hosting.example.
+func New(baseURL string) *Client {
+	return &Client{
+		baseURL: strings.TrimRight(baseURL, "/") + agentapi.BasePath,
+		http:    &http.Client{Timeout: 30 * time.Second},
+	}
+}
+
+// SetCredentials sets the agent id and secret sent on every authenticated call.
+func (c *Client) SetCredentials(agentID, secret string) {
+	c.auth = agentapi.AuthorizationHeader(agentID, secret)
+}
+
+func (c *Client) Register(ctx context.Context, req *agentapi.RegisterRequest) (*agentapi.RegisterResponse, error) {
+	resp := &agentapi.RegisterResponse{}
+	return resp, c.call(ctx, http.MethodPost, "/register", false, req, resp)
+}
+
+func (c *Client) Heartbeat(ctx context.Context, req *agentapi.HeartbeatRequest) (*agentapi.HeartbeatResponse, error) {
+	resp := &agentapi.HeartbeatResponse{}
+	return resp, c.call(ctx, http.MethodPost, "/heartbeat", true, req, resp)
+}
+
+func (c *Client) call(ctx context.Context, method, path string, authed bool, body, out any) error {
+	var rd io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		rd = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, rd)
+	if err != nil {
+		return err
+	}
+	req.Header.Set(agentapi.ProtocolHeader, strconv.Itoa(agentapi.ProtocolVersion))
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if authed {
+		if c.auth == "" {
+			return errors.New("no agent credentials set")
+		}
+		req.Header.Set("Authorization", c.auth)
+	}
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		apiErr := &APIError{StatusCode: resp.StatusCode, Message: http.StatusText(resp.StatusCode)}
+		er := &agentapi.ErrorResponse{}
+		if json.NewDecoder(io.LimitReader(resp.Body, 64*1024)).Decode(er) == nil && er.Message != "" {
+			apiErr.Message = er.Message
+		}
+		return apiErr
+	}
+	if out == nil || resp.StatusCode == http.StatusNoContent {
+		return nil
+	}
+	if err = json.NewDecoder(resp.Body).Decode(out); err != nil {
+		return fmt.Errorf("decode %s response: %w", path, err)
+	}
+	return nil
+}

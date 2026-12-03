@@ -7,6 +7,7 @@ import (
 	"syscall"
 
 	"github.com/luanti-hosting/luanti-hosting/agent"
+	"github.com/luanti-hosting/luanti-hosting/agent/docker"
 	"github.com/luanti-hosting/luanti-hosting/agentapi"
 	"github.com/sirupsen/logrus"
 )
@@ -30,9 +31,16 @@ func main() {
 		"agent_id":         cfg.AgentID,
 	}).Info("agent starting")
 
-	// registration, heartbeat and reconcile loops follow in step 5
+	d, err := docker.New()
+	if err != nil {
+		logrus.WithError(err).Fatal("docker client")
+	}
+	defer d.Close()
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	<-ctx.Done()
+	if err = agent.New(cfg, Version, d).Run(ctx); err != nil && ctx.Err() == nil {
+		logrus.WithError(err).Fatal("agent failed")
+	}
 	logrus.Info("agent stopped")
 }

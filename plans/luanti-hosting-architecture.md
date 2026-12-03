@@ -79,7 +79,7 @@ Patterns carried over from mt-hosting-manager:
   - `/var/run/docker.sock`
   - `/data:/data` (same path inside and out)
 - Env vars: `MANAGER_URL`, `AGENT_ID`, `AGENT_TOKEN`, `DATA_DIR=/data`, plus optional `PUBLIC_IPV4` and `PUBLIC_IPV6` overrides.
-- Uses the docker SDK (`github.com/docker/docker/client`), not the compose CLI, so there is no extra binary and it gets structured errors.
+- Uses the docker SDK (`github.com/moby/moby/client`, the successor of `github.com/docker/docker/client`), not the compose CLI, so there is no extra binary and it gets structured errors.
 - On first start it calls **register**, then runs two loops:
   - a heartbeat every 15s that reports versions, IPs, free disk, and the containers it manages
   - a reconcile loop that polls desired state every 10s, or immediately when the revision changes (the heartbeat response carries `desired_revision`)
@@ -271,7 +271,7 @@ Patterns carried over from mt-hosting-manager:
 2. [x] **Manager core:** migrations for user/node/server/audit_log, the repos, config, and the `SetupRepos` test helper.
 3. [x] **Login:** local, then OAuth (×3), JWT middleware, role check, SPA shell with login pages. → *MVP goal 1*
 4. [x] **Nodes:** admin CRUD, registration tokens, agent register and heartbeat endpoints, offline detection, admin UI with the install command.
-5. [ ] **Agent v1:** register, persist credentials, heartbeat, and node bootstrap (the `luanti` network). → *MVP goal 2*
+5. [x] **Agent v1:** register, persist credentials, heartbeat, and node bootstrap (the `luanti` network). → *MVP goal 2*
 6. [ ] **Servers:** user CRUD, port allocation, desired-state and status endpoints, DNS provider (hetzner and none).
 7. [ ] **Agent reconcile:** create and remove the engine and mtui containers, the world and games dirs and minetest.conf (including the mtui mod settings), holding the engine back until a game is installed, engine upgrades, status reporting. → *MVP goal 3*
 

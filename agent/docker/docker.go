@@ -4,9 +4,13 @@ package docker
 import (
 	"context"
 	"fmt"
+	"strconv"
 
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/luanti-hosting/luanti-hosting/agentapi"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/mount"
+	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
 	"github.com/sirupsen/logrus"
 )
@@ -111,4 +115,152 @@ func (d *Docker) ListManaged(ctx context.Context) ([]agentapi.ManagedContainer, 
 		})
 	}
 	return list, nil
+}
+
+// Port publishes a container port on the host.
+type Port struct {
+	Host      int
+	Container int
+	Proto     string // tcp | udp
+}
+
+// Mount binds a host directory into a container.
+type Mount struct {
+	Source string
+	Target string
+}
+
+// ContainerSpec is everything the agent sets on a container it creates.
+type ContainerSpec struct {
+	Name     string
+	Hostname string
+	Image    string
+	User     string
+	Cmd      []string
+	Env      []string
+	Labels   map[string]string
+	Mounts   []Mount
+	Ports    []Port
+	Network  string
+}
+
+// ContainerInfo is what the agent reads back from a container.
+type ContainerInfo struct {
+	ID       string
+	Image    string
+	State    string // created, running, restarting, exited, ...
+	ExitCode int
+	Restarts int
+	Labels   map[string]string
+}
+
+// EnsureImage pulls ref unless it is present locally.
+func (d *Docker) EnsureImage(ctx context.Context, ref string) error {
+	_, err := d.cli.ImageInspect(ctx, ref)
+	if err == nil {
+		return nil
+	}
+	if !cerrdefs.IsNotFound(err) {
+		return fmt.Errorf("inspect image %s: %w", ref, err)
+	}
+	logrus.WithField("image", ref).Info("pulling image")
+	resp, err := d.cli.ImagePull(ctx, ref, client.ImagePullOptions{})
+	if err != nil {
+		return fmt.Errorf("pull %s: %w", ref, err)
+	}
+	defer resp.Close()
+	if err = resp.Wait(ctx); err != nil {
+		return fmt.Errorf("pull %s: %w", ref, err)
+	}
+	return nil
+}
+
+// Inspect returns nil without error when the container does not exist.
+func (d *Docker) Inspect(ctx context.Context, name string) (*ContainerInfo, error) {
+	res, err := d.cli.ContainerInspect(ctx, name, client.ContainerInspectOptions{})
+	if cerrdefs.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("inspect %s: %w", name, err)
+	}
+	c := res.Container
+	info := &ContainerInfo{ID: c.ID, Restarts: c.RestartCount}
+	if c.Config != nil {
+		info.Image = c.Config.Image
+		info.Labels = c.Config.Labels
+	}
+	if c.State != nil {
+		info.State = string(c.State.Status)
+		info.ExitCode = c.State.ExitCode
+	}
+	return info, nil
+}
+
+// Run creates and starts a container with restart policy unless-stopped.
+func (d *Docker) Run(ctx context.Context, spec *ContainerSpec) error {
+	exposed := network.PortSet{}
+	bindings := network.PortMap{}
+	for _, p := range spec.Ports {
+		cp, err := network.ParsePort(fmt.Sprintf("%d/%s", p.Container, p.Proto))
+		if err != nil {
+			return err
+		}
+		exposed[cp] = struct{}{}
+		bindings[cp] = append(bindings[cp], network.PortBinding{HostPort: strconv.Itoa(p.Host)})
+	}
+	mounts := make([]mount.Mount, 0, len(spec.Mounts))
+	for _, m := range spec.Mounts {
+		mounts = append(mounts, mount.Mount{Type: mount.TypeBind, Source: m.Source, Target: m.Target})
+	}
+
+	res, err := d.cli.ContainerCreate(ctx, client.ContainerCreateOptions{
+		Name: spec.Name,
+		Config: &container.Config{
+			Hostname:     spec.Hostname,
+			Image:        spec.Image,
+			User:         spec.User,
+			Cmd:          spec.Cmd,
+			Env:          spec.Env,
+			Labels:       spec.Labels,
+			ExposedPorts: exposed,
+		},
+		HostConfig: &container.HostConfig{
+			Mounts:        mounts,
+			PortBindings:  bindings,
+			RestartPolicy: container.RestartPolicy{Name: container.RestartPolicyUnlessStopped},
+			NetworkMode:   container.NetworkMode(spec.Network),
+		},
+		NetworkingConfig: &network.NetworkingConfig{
+			EndpointsConfig: map[string]*network.EndpointSettings{spec.Network: {}},
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("create %s: %w", spec.Name, err)
+	}
+	if _, err = d.cli.ContainerStart(ctx, res.ID, client.ContainerStartOptions{}); err != nil {
+		return fmt.Errorf("start %s: %w", spec.Name, err)
+	}
+	logrus.WithFields(logrus.Fields{"container": spec.Name, "image": spec.Image}).Info("started container")
+	return nil
+}
+
+// Start starts an existing, stopped container.
+func (d *Docker) Start(ctx context.Context, name string) error {
+	if _, err := d.cli.ContainerStart(ctx, name, client.ContainerStartOptions{}); err != nil {
+		return fmt.Errorf("start %s: %w", name, err)
+	}
+	return nil
+}
+
+// Remove force-removes a container; a missing one is no error.
+func (d *Docker) Remove(ctx context.Context, name string) error {
+	_, err := d.cli.ContainerRemove(ctx, name, client.ContainerRemoveOptions{Force: true})
+	if err != nil && !cerrdefs.IsNotFound(err) {
+		return fmt.Errorf("remove %s: %w", name, err)
+	}
+	if err == nil {
+		logrus.WithField("container", name).Info("removed container")
+	}
+	return nil
 }

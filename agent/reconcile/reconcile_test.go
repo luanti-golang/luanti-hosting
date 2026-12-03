@@ -1,0 +1,273 @@
+package reconcile_test
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/luanti-hosting/luanti-hosting/agent/docker"
+	"github.com/luanti-hosting/luanti-hosting/agent/reconcile"
+	"github.com/luanti-hosting/luanti-hosting/agentapi"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// fakeDocker keeps containers in memory and logs every change.
+type fakeDocker struct {
+	containers map[string]*docker.ContainerInfo
+	specs      map[string]*docker.ContainerSpec
+	images     map[string]bool
+	badImages  map[string]bool
+	log        []string
+}
+
+func newFake() *fakeDocker {
+	return &fakeDocker{
+		containers: map[string]*docker.ContainerInfo{},
+		specs:      map[string]*docker.ContainerSpec{},
+		images:     map[string]bool{},
+		badImages:  map[string]bool{},
+	}
+}
+
+func (f *fakeDocker) EnsureImage(_ context.Context, ref string) error {
+	if f.badImages[ref] {
+		return errors.New("manifest unknown: " + ref)
+	}
+	if !f.images[ref] {
+		f.images[ref] = true
+		f.log = append(f.log, "pull "+ref)
+	}
+	return nil
+}
+
+func (f *fakeDocker) Inspect(_ context.Context, name string) (*docker.ContainerInfo, error) {
+	c := f.containers[name]
+	if c == nil {
+		return nil, nil
+	}
+	cp := *c
+	return &cp, nil
+}
+
+func (f *fakeDocker) Run(_ context.Context, spec *docker.ContainerSpec) error {
+	if f.containers[spec.Name] != nil {
+		return errors.New("name taken: " + spec.Name)
+	}
+	f.containers[spec.Name] = &docker.ContainerInfo{ID: spec.Name, Image: spec.Image, State: "running", Labels: spec.Labels}
+	f.specs[spec.Name] = spec
+	f.log = append(f.log, "run "+spec.Name+" "+spec.Image)
+	return nil
+}
+
+func (f *fakeDocker) Start(_ context.Context, name string) error {
+	f.containers[name].State = "running"
+	f.log = append(f.log, "start "+name)
+	return nil
+}
+
+func (f *fakeDocker) Remove(_ context.Context, name string) error {
+	if f.containers[name] != nil {
+		delete(f.containers, name)
+		f.log = append(f.log, "remove "+name)
+	}
+	return nil
+}
+
+func (f *fakeDocker) takeLog() []string {
+	l := f.log
+	f.log = nil
+	return l
+}
+
+const serverID = "0b1e8a3c-5f2d-4c1e-9a7b-123456789abc"
+
+var (
+	engineName = reconcile.EngineName(serverID)
+	uiName     = reconcile.UIName(serverID)
+)
+
+func desired(engine string) *agentapi.DesiredState {
+	return &agentapi.DesiredState{Revision: 3, Servers: []agentapi.DesiredServer{{
+		ID: serverID, FQDN: "world.luanti.example", Port: 30001, EngineVersion: engine, UIVersion: "1.80",
+		JWTKey: "jwt", MtuiModKey: "modkey", Admin: "alice", State: agentapi.ServerPresent,
+	}}}
+}
+
+func setup(t *testing.T) (*reconcile.Reconciler, *fakeDocker, string) {
+	dir := t.TempDir()
+	f := newFake()
+	r := reconcile.New(&reconcile.Config{
+		DataDir: dir, EngineImage: "luanti", UIImage: "mtui", MtuiFeatures: "api,modmanagement",
+	}, f)
+	return r, f, dir
+}
+
+func installGame(t *testing.T, dir string) {
+	game := filepath.Join(dir, "servers", serverID, "world", "game")
+	require.NoError(t, os.MkdirAll(game, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(game, "game.conf"), []byte("title = Test\n"), 0o644))
+}
+
+func TestFreshServerWaitsForGame(t *testing.T) {
+	r, f, dir := setup(t)
+	ctx := context.Background()
+
+	report := r.Apply(ctx, desired("5.12.0"))
+	assert.Equal(t, int64(3), report.RevisionApplied)
+	require.Len(t, report.Servers, 1)
+	st := report.Servers[0]
+	assert.Equal(t, agentapi.ServerSetup, st.State)
+	assert.Equal(t, "install a game in mtui", st.Message)
+	assert.Nil(t, st.Engine)
+	assert.Equal(t, "running", st.UI.State)
+	assert.Equal(t, []string{"pull mtui:1.80", "run " + uiName + " mtui:1.80"}, f.takeLog())
+
+	// mtui: ports, env, hostname for its mod url, no docker socket
+	ui := f.specs[uiName]
+	assert.Equal(t, uiName, ui.Hostname)
+	assert.Equal(t, []docker.Port{{Host: 30001, Container: 8080, Proto: "tcp"}}, ui.Ports)
+	assert.Contains(t, ui.Env, "API_KEY=modkey")
+	assert.Contains(t, ui.Env, "JWT_KEY=jwt")
+	assert.Contains(t, ui.Env, "ENABLE_FEATURES=api,modmanagement")
+	for _, m := range ui.Mounts {
+		assert.NotContains(t, m.Source, "docker.sock")
+	}
+	assert.Equal(t, "luanti", ui.Network)
+	assert.Equal(t, serverID, ui.Labels[docker.LabelServerID])
+
+	// the config connects the engine to mtui
+	world := filepath.Join(dir, "servers", serverID, "world")
+	conf, err := os.ReadFile(filepath.Join(world, "minetest.conf"))
+	require.NoError(t, err)
+	assert.Contains(t, string(conf), "mtui.url = http://"+uiName+":8080\n")
+	assert.Contains(t, string(conf), "mtui.key = modkey\n")
+	assert.Contains(t, string(conf), "secure.http_mods = mtui\n")
+	assert.Contains(t, string(conf), "name = alice\n")
+	assert.FileExists(t, filepath.Join(world, "world.mt"))
+
+	// nothing changes until a game is installed
+	report = r.Apply(ctx, desired("5.12.0"))
+	assert.Equal(t, agentapi.ServerSetup, report.Servers[0].State)
+	assert.Empty(t, f.takeLog())
+
+	// the user installs a game: the engine starts
+	installGame(t, dir)
+	report = r.Apply(ctx, desired("5.12.0"))
+	assert.Equal(t, agentapi.ServerRunning, report.Servers[0].State)
+	assert.Equal(t, "luanti:5.12.0", report.Servers[0].Engine.Image)
+	assert.Equal(t, []string{"pull luanti:5.12.0", "run " + engineName + " luanti:5.12.0"}, f.takeLog())
+	engine := f.specs[engineName]
+	assert.Equal(t, []docker.Port{{Host: 30001, Container: 30001, Proto: "udp"}}, engine.Ports)
+	assert.Contains(t, strings.Join(engine.Cmd, " "), "--world /world --config /world/minetest.conf --port 30001")
+	assert.Equal(t, []docker.Mount{{Source: world, Target: "/world"}}, engine.Mounts)
+
+	// idempotent
+	r.Apply(ctx, desired("5.12.0"))
+	assert.Empty(t, f.takeLog())
+}
+
+func TestExistingConfigIsKept(t *testing.T) {
+	r, _, dir := setup(t)
+	world := filepath.Join(dir, "servers", serverID, "world")
+	require.NoError(t, os.MkdirAll(world, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(world, "minetest.conf"), []byte("edited in mtui\n"), 0o644))
+
+	r.Apply(context.Background(), desired("5.12.0"))
+	conf, err := os.ReadFile(filepath.Join(world, "minetest.conf"))
+	require.NoError(t, err)
+	assert.Equal(t, "edited in mtui\n", string(conf))
+}
+
+func TestEngineUpgrade(t *testing.T) {
+	r, f, dir := setup(t)
+	ctx := context.Background()
+	installGame(t, dir)
+	r.Apply(ctx, desired("5.12.0"))
+	f.takeLog()
+	marker := filepath.Join(dir, "servers", serverID, "world", "map.sqlite")
+	require.NoError(t, os.WriteFile(marker, []byte("world data"), 0o644))
+
+	// a version that does not exist: the old engine keeps running
+	f.badImages["luanti:9.9.9"] = true
+	report := r.Apply(ctx, desired("9.9.9"))
+	assert.Equal(t, agentapi.ServerError, report.Servers[0].State)
+	assert.Contains(t, report.Servers[0].Message, "manifest unknown")
+	assert.Equal(t, "luanti:5.12.0", report.Servers[0].Engine.Image)
+	assert.Empty(t, f.takeLog())
+
+	// a real upgrade: pull first, then recreate only the engine
+	report = r.Apply(ctx, desired("5.13.0"))
+	assert.Equal(t, agentapi.ServerRunning, report.Servers[0].State)
+	assert.Equal(t, []string{"pull luanti:5.13.0", "remove " + engineName, "run " + engineName + " luanti:5.13.0"}, f.takeLog())
+	assert.FileExists(t, marker, "the world is kept")
+}
+
+func TestContainerStates(t *testing.T) {
+	r, f, dir := setup(t)
+	ctx := context.Background()
+	installGame(t, dir)
+	r.Apply(ctx, desired("5.12.0"))
+	f.takeLog()
+
+	f.containers[engineName].State = "restarting"
+	f.containers[engineName].Restarts = 4
+	st := r.Apply(ctx, desired("5.12.0")).Servers[0]
+	assert.Equal(t, agentapi.ServerError, st.State)
+	assert.Contains(t, st.Message, "4 restarts")
+	assert.Equal(t, 4, st.Engine.Restarts)
+	assert.Empty(t, f.takeLog(), "docker handles restarts itself")
+
+	// stopped by hand: started again
+	f.containers[engineName].State = "exited"
+	st = r.Apply(ctx, desired("5.12.0")).Servers[0]
+	assert.Equal(t, agentapi.ServerRunning, st.State)
+	assert.Equal(t, []string{"start " + engineName}, f.takeLog())
+
+	// a broken mtui doesn't mark the game server down
+	f.containers[uiName].State = "restarting"
+	st = r.Apply(ctx, desired("5.12.0")).Servers[0]
+	assert.Equal(t, agentapi.ServerRunning, st.State)
+	assert.Equal(t, "restarting", st.UI.State)
+}
+
+func TestRemove(t *testing.T) {
+	for _, purge := range []bool{false, true} {
+		r, f, dir := setup(t)
+		ctx := context.Background()
+		installGame(t, dir)
+		r.Apply(ctx, desired("5.12.0"))
+		f.takeLog()
+
+		ds := desired("5.12.0")
+		ds.Servers[0].State = agentapi.ServerAbsent
+		ds.Servers[0].PurgeData = purge
+		st := r.Apply(ctx, ds).Servers[0]
+		assert.Equal(t, agentapi.ServerRemoved, st.State)
+		assert.ElementsMatch(t, []string{"remove " + engineName, "remove " + uiName}, f.takeLog())
+		assert.NoDirExists(t, filepath.Join(dir, "servers", serverID))
+
+		trash, _ := filepath.Glob(filepath.Join(dir, "trash", serverID+"-*", "world", "game", "game.conf"))
+		if purge {
+			assert.Empty(t, trash, "purged")
+		} else {
+			assert.Len(t, trash, 1, "moved to the trash")
+		}
+
+		// repeated: still REMOVED, nothing to do
+		assert.Equal(t, agentapi.ServerRemoved, r.Apply(ctx, ds).Servers[0].State)
+		assert.Empty(t, f.takeLog())
+	}
+}
+
+func TestInvalidID(t *testing.T) {
+	r, f, _ := setup(t)
+	ds := desired("5.12.0")
+	ds.Servers[0].ID = "../../etc"
+	st := r.Apply(context.Background(), ds).Servers[0]
+	assert.Equal(t, agentapi.ServerError, st.State)
+	assert.Empty(t, f.takeLog())
+}

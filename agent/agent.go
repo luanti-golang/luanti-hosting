@@ -3,7 +3,9 @@
 package agent
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -13,14 +15,20 @@ import (
 
 	"github.com/luanti-hosting/luanti-hosting/agent/client"
 	"github.com/luanti-hosting/luanti-hosting/agent/docker"
+	"github.com/luanti-hosting/luanti-hosting/agent/reconcile"
 	"github.com/luanti-hosting/luanti-hosting/agentapi"
 	"github.com/sirupsen/logrus"
 )
 
-const maxBackoff = 5 * time.Minute
+const (
+	maxBackoff = 5 * time.Minute
+	// a status report goes out when something changed, and at least this often
+	statusInterval = time.Minute
+)
 
 // Docker is the part of the docker daemon the agent uses.
 type Docker interface {
+	reconcile.Docker
 	Version(ctx context.Context) (string, error)
 	EnsureNetwork(ctx context.Context, name string) error
 	ListManaged(ctx context.Context) ([]agentapi.ManagedContainer, error)
@@ -32,10 +40,17 @@ type Agent struct {
 	api     *client.Client
 	docker  Docker
 
+	reconciler *reconcile.Reconciler
+
 	mu       sync.Mutex
 	revision int64 // last desired revision the manager announced
 
 	trigger chan struct{} // wakes the reconcile loop early
+
+	// owned by the reconcile loop
+	desired    *agentapi.DesiredState // last one received, used while the manager is unreachable
+	lastReport []byte
+	lastSent   time.Time
 }
 
 func New(cfg *Config, version string, d Docker) *Agent {
@@ -45,6 +60,12 @@ func New(cfg *Config, version string, d Docker) *Agent {
 		api:     client.New(cfg.ManagerURL),
 		docker:  d,
 		trigger: make(chan struct{}, 1),
+		reconciler: reconcile.New(&reconcile.Config{
+			DataDir:      cfg.DataDir,
+			EngineImage:  cfg.EngineImage,
+			UIImage:      cfg.UIImage,
+			MtuiFeatures: cfg.MtuiFeatures,
+		}, d),
 	}
 }
 
@@ -195,10 +216,48 @@ func (a *Agent) reconcileLoop(ctx context.Context) {
 	}
 }
 
-// reconcile converges the node. So far that is the node bootstrap; fetching
-// the desired state and managing the servers' containers build on it.
+// reconcile converges the node: the bootstrap, then every server of the
+// desired state. Without the manager it keeps applying the last state it got.
 func (a *Agent) reconcile(ctx context.Context) error {
-	return a.bootstrap(ctx)
+	if err := a.bootstrap(ctx); err != nil {
+		return err
+	}
+	ds, err := a.api.DesiredState(ctx)
+	if err != nil {
+		if a.desired == nil {
+			return fmt.Errorf("fetching the desired state: %w", err)
+		}
+		logrus.WithError(err).Warn(describe("fetching the desired state failed, applying the last one", err))
+		ds = a.desired
+	}
+	if a.desired == nil || ds.Revision != a.desired.Revision {
+		logrus.WithFields(logrus.Fields{"revision": ds.Revision, "servers": len(ds.Servers)}).Info("applying desired state")
+	}
+	a.desired = ds
+
+	report := a.reconciler.Apply(ctx, ds)
+	if report == nil { // interrupted
+		return ctx.Err()
+	}
+	return a.sendStatus(ctx, report)
+}
+
+// sendStatus reports when the report differs from the last one sent, or
+// after statusInterval, so the manager sees fresh "last report" times.
+func (a *Agent) sendStatus(ctx context.Context, report *agentapi.StatusReport) error {
+	b, err := json.Marshal(report)
+	if err != nil {
+		return err
+	}
+	if bytes.Equal(b, a.lastReport) && time.Since(a.lastSent) < statusInterval {
+		return nil
+	}
+	if err = a.api.Status(ctx, report); err != nil {
+		return fmt.Errorf("%s: %w", describe("sending the status failed", err), err)
+	}
+	a.lastReport = b
+	a.lastSent = time.Now()
+	return nil
 }
 
 // bootstrap prepares the node itself. It is idempotent and runs on every

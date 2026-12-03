@@ -13,15 +13,55 @@ import (
 	"time"
 
 	"github.com/luanti-hosting/luanti-hosting/agent"
+	"github.com/luanti-hosting/luanti-hosting/agent/docker"
+	"github.com/luanti-hosting/luanti-hosting/agent/reconcile"
 	"github.com/luanti-hosting/luanti-hosting/agentapi"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// fakeDocker records which networks the agent ensured.
+// fakeDocker records which networks the agent ensured and runs containers in memory.
 type fakeDocker struct {
-	mu       sync.Mutex
-	networks map[string]int
+	mu         sync.Mutex
+	networks   map[string]int
+	containers map[string]*docker.ContainerInfo
+}
+
+func (f *fakeDocker) EnsureImage(context.Context, string) error { return nil }
+
+func (f *fakeDocker) Inspect(_ context.Context, name string) (*docker.ContainerInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if c := f.containers[name]; c != nil {
+		cp := *c
+		return &cp, nil
+	}
+	return nil, nil
+}
+
+func (f *fakeDocker) Run(_ context.Context, spec *docker.ContainerSpec) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.containers == nil {
+		f.containers = map[string]*docker.ContainerInfo{}
+	}
+	f.containers[spec.Name] = &docker.ContainerInfo{Image: spec.Image, State: "running", Labels: spec.Labels}
+	return nil
+}
+
+func (f *fakeDocker) Start(context.Context, string) error { return nil }
+
+func (f *fakeDocker) Remove(_ context.Context, name string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.containers, name)
+	return nil
+}
+
+func (f *fakeDocker) running(name string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.containers[name] != nil
 }
 
 func (f *fakeDocker) Version(context.Context) (string, error) { return "29.0.0", nil }
@@ -50,10 +90,28 @@ func (f *fakeDocker) ListManaged(context.Context) ([]agentapi.ManagedContainer, 
 type fakeManager struct {
 	registers, heartbeats atomic.Int32
 	lastHeartbeat         atomic.Pointer[agentapi.HeartbeatRequest]
+	desired               atomic.Pointer[agentapi.DesiredState]
+	lastStatus            atomic.Pointer[agentapi.StatusReport]
+	down                  atomic.Bool
 }
 
 func (m *fakeManager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if m.down.Load() {
+		w.WriteHeader(http.StatusBadGateway)
+		return
+	}
 	switch r.URL.Path {
+	case agentapi.BasePath + "/desired-state":
+		ds := m.desired.Load()
+		if ds == nil {
+			ds = &agentapi.DesiredState{Revision: 1, Servers: []agentapi.DesiredServer{}}
+		}
+		json.NewEncoder(w).Encode(ds)
+	case agentapi.BasePath + "/status":
+		req := &agentapi.StatusReport{}
+		json.NewDecoder(r.Body).Decode(req)
+		m.lastStatus.Store(req)
+		w.WriteHeader(http.StatusNoContent)
 	case agentapi.BasePath + "/register":
 		req := &agentapi.RegisterRequest{}
 		json.NewDecoder(r.Body).Decode(req)
@@ -170,4 +228,43 @@ func TestAgentRetriesRegistration(t *testing.T) {
 		return m.heartbeats.Load() >= 1
 	})
 	assert.Equal(t, int32(1), m.registers.Load())
+}
+
+func TestAgentReconcilesAndReports(t *testing.T) {
+	m := &fakeManager{}
+	id := "0b1e8a3c-5f2d-4c1e-9a7b-123456789abc"
+	m.desired.Store(&agentapi.DesiredState{Revision: 5, Servers: []agentapi.DesiredServer{{
+		ID: id, Port: 30000, EngineVersion: "5.12.0", UIVersion: "1.80", Admin: "alice", State: agentapi.ServerPresent,
+	}}})
+	srv := httptest.NewServer(m)
+	defer srv.Close()
+	d := &fakeDocker{}
+	a := agent.New(testConfig(srv.URL, t.TempDir(), "tok"), "1.0", d)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error)
+	go func() { done <- a.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+
+	// mtui runs, the server waits for a game
+	assert.Eventually(t, func() bool {
+		st := m.lastStatus.Load()
+		return st != nil && st.RevisionApplied == 5 && len(st.Servers) == 1 && st.Servers[0].State == agentapi.ServerSetup
+	}, 5*time.Second, 10*time.Millisecond)
+	assert.True(t, d.running(reconcile.UIName(id)))
+
+	// with the manager down the agent keeps the last state: the server is
+	// still there, and a container that disappears comes back
+	m.down.Store(true)
+	require.NoError(t, d.Remove(context.Background(), reconcile.UIName(id)))
+	assert.Eventually(t, func() bool { return d.running(reconcile.UIName(id)) }, 5*time.Second, 10*time.Millisecond)
+
+	// back up, server deleted: containers go, REMOVED is reported
+	m.down.Store(false)
+	m.desired.Store(&agentapi.DesiredState{Revision: 6, Servers: []agentapi.DesiredServer{{ID: id, State: agentapi.ServerAbsent}}})
+	assert.Eventually(t, func() bool {
+		st := m.lastStatus.Load()
+		return st.RevisionApplied == 6 && st.Servers[0].State == agentapi.ServerRemoved
+	}, 5*time.Second, 10*time.Millisecond)
+	assert.False(t, d.running(reconcile.UIName(id)))
 }

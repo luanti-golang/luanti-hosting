@@ -1,0 +1,119 @@
+//go:build e2e
+
+package reconcile_test
+
+// End-to-end test of the reconciler against the real docker daemon and the
+// real engine and mtui images. It needs root (the world dir is chowned to the
+// engine's user), host networking and the data dir at the same path inside
+// and out:
+//
+//	docker run --rm --network host -v /var/run/docker.sock:/var/run/docker.sock \
+//	  -v /tmp/lh-e2e:/tmp/lh-e2e -v "$PWD":/src -w /src -e E2E_DATA_DIR=/tmp/lh-e2e \
+//	  golang:1.26 go test -tags e2e -run TestE2E -v ./agent/reconcile/
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/luanti-hosting/luanti-hosting/agent/docker"
+	"github.com/luanti-hosting/luanti-hosting/agent/reconcile"
+	"github.com/luanti-hosting/luanti-hosting/agentapi"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func envOr(k, def string) string {
+	if v := os.Getenv(k); v != "" {
+		return v
+	}
+	return def
+}
+
+func TestE2E(t *testing.T) {
+	dataDir := os.Getenv("E2E_DATA_DIR")
+	if dataDir == "" {
+		t.Skip("E2E_DATA_DIR not set")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+
+	d, err := docker.New()
+	require.NoError(t, err)
+	defer d.Close()
+	require.NoError(t, d.EnsureNetwork(ctx, docker.NetworkName))
+
+	r := reconcile.New(&reconcile.Config{
+		DataDir:      dataDir,
+		EngineImage:  "ghcr.io/luanti-org/luanti",
+		UIImage:      "ghcr.io/minetest-go/mtui",
+		MtuiFeatures: "api,luashell,modmanagement,minetest_config,signup",
+	}, d)
+
+	id := fmt.Sprintf("e2e00000-0000-0000-0000-%012d", time.Now().Unix())
+	port := 30777
+	ds := &agentapi.DesiredState{Revision: 1, Servers: []agentapi.DesiredServer{{
+		ID: id, Port: port, EngineVersion: envOr("E2E_ENGINE_VERSION", "5.17.0"), UIVersion: envOr("E2E_UI_VERSION", "latest"),
+		JWTKey: "e2e-jwt-key-0123456789", MtuiModKey: "e2e-mod-key", Admin: "admin", State: agentapi.ServerPresent,
+	}}}
+	defer func() {
+		// always clean up
+		d.Remove(context.Background(), reconcile.EngineName(id))
+		d.Remove(context.Background(), reconcile.UIName(id))
+		os.RemoveAll(filepath.Join(dataDir, "servers", id))
+	}()
+
+	// 1. fresh server: mtui comes up, no engine
+	st := r.Apply(ctx, ds).Servers[0]
+	require.Equal(t, agentapi.ServerSetup, st.State, st.Message)
+	assert.Eventually(t, func() bool {
+		resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/", port))
+		if err != nil {
+			return false
+		}
+		resp.Body.Close()
+		return resp.StatusCode == 200
+	}, time.Minute, time.Second, "mtui answers on the server's port")
+
+	// 2. a game appears in world/game (as mtui would install it): the engine starts and stays up
+	world := filepath.Join(dataDir, "servers", id, "world")
+	mod := filepath.Join(world, "game", "mods", "e2e")
+	require.NoError(t, os.MkdirAll(mod, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(world, "game", "game.conf"), []byte("title = E2E\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(mod, "mod.conf"), []byte("name = e2e\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(mod, "init.lua"), []byte(`core.log("action", "e2e game loaded")`+"\n"), 0o644))
+
+	st = r.Apply(ctx, ds).Servers[0]
+	require.NotNil(t, st.Engine)
+	time.Sleep(10 * time.Second)
+	st = r.Apply(ctx, ds).Servers[0]
+	assert.Equal(t, agentapi.ServerRunning, st.State, st.Message)
+	assert.Equal(t, 0, st.Engine.Restarts, "the engine does not crash-loop")
+
+	log, err := os.ReadFile(filepath.Join(world, "debug.txt"))
+	require.NoError(t, err)
+	assert.Contains(t, string(log), "e2e game loaded", "the engine loaded the embedded game")
+	assert.FileExists(t, filepath.Join(world, "map.sqlite"), "the engine can write the world")
+
+	// the engine listens on the server's UDP port: a socket on it is taken
+	conn, err := net.ListenPacket("udp", fmt.Sprintf(":%d", port))
+	if err == nil {
+		conn.Close()
+	}
+	assert.Error(t, err, "udp port is published")
+
+	// 3. removal with purge
+	ds.Servers[0].State = agentapi.ServerAbsent
+	ds.Servers[0].PurgeData = true
+	st = r.Apply(ctx, ds).Servers[0]
+	assert.Equal(t, agentapi.ServerRemoved, st.State, st.Message)
+	assert.NoDirExists(t, filepath.Join(dataDir, "servers", id))
+	info, err := d.Inspect(ctx, reconcile.UIName(id))
+	require.NoError(t, err)
+	assert.Nil(t, info)
+}

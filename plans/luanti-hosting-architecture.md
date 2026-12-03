@@ -89,26 +89,26 @@ Patterns carried over from mt-hosting-manager:
   - creates the docker network `luanti`, IPv6-enabled where possible
 - **Per server `{id}`** (labels `luanti-hosting.server-id={id}`, `luanti-hosting.managed=true`):
   - **files:**
-    - `/data/servers/{id}/world/` with a templated `minetest.conf` (port, server name, admin, and the settings that connect the engine to mtui), written only if it does not exist yet
-    - `/data/servers/{id}/games/`: an empty directory created by the agent. The user installs and updates the game (and mods) there through mtui, which also sets the world's game in `world.mt`.
+    - `/data/servers/{id}/world/`, owned by the engine image's user (uid 30000), with a templated `minetest.conf` (port, server name, admin, and the settings that connect the engine to mtui) and a `world.mt` (sqlite backends, `gameid = game`), each written only if it does not exist yet
+    - the game lives **inside the world**: mtui installs a game into `world/game` and mods into `world/worldmods`, and the engine loads `world/game` as the world's embedded game. There is no separate games dir.
   - **engine container `engine-{shortid}`**, created and owned by the agent:
     - image `ghcr.io/luanti-org/luanti:{engine_version}`
-    - runs the dedicated server on the world dir with the templated config, the game path pointing at `/data/servers/{id}/games`, and `--port {port}`
+    - runs the dedicated server with `--world /world --config /world/minetest.conf --port {port} --logfile /world/debug.txt` (mtui tails that log)
     - publishes UDP `{port}` on the host
-    - **started only once a game is installed:** the agent creates the engine container only when `world.mt` names a game that exists in the games dir. Until then the server is in state `SETUP` with the message "install a game in mtui", so the engine doesn't crash-loop on a fresh server.
+    - **started only once a game is installed:** the agent creates the engine container only when `world/game/game.conf` exists (and removes it again if the game disappears). Until then the server is in state `SETUP` with the message "install a game in mtui", so the engine doesn't crash-loop on a fresh server.
     - on the `luanti` network, restart policy `unless-stopped`, labelled `luanti-hosting.role=engine`
-    - mounts only the server's own directory (`/data/servers/{id}`), not the docker socket
-    - a changed `engine_version` in the desired state makes the agent pull the new image and recreate the container. The world stays on disk.
+    - mounts only the server's world dir at `/world`, not the docker socket
+    - each container carries a hash of its spec (label `luanti-hosting.spec`). A changed spec, e.g. a new `engine_version`, makes the agent pull the new image first and then recreate the container, so a version that cannot be pulled leaves the old one running. The world stays on disk. A container stopped by hand is started again.
   - **mtui container `mtui-{shortid}`**, the view and admin tool:
     - image `ghcr.io/minetest-go/mtui:{ui_version}`
-    - env `JWT_KEY`, the world dir and the admin name. Engine auto-install and engine control are **off**, and it gets **no docker socket**.
-    - mounts the world dir and the games dir so it can show and edit files, mods and config
+    - env `WORLD_DIR=/world`, `MINETEST_CONFIG`, `TAIL_ENGINE_LOGFILE`, `JWT_KEY`, `API_KEY` (= the server's `mtui_mod_key`), `SERVER_NAME`, `INSTALL_MTUI_MOD=true`, `ENABLE_FEATURES` (agent env `MTUI_FEATURES`, default `api,luashell,modmanagement,minetest_config,signup`: no `shell`, since all servers' mtui share the `luanti` network), `COOKIE_SECURE=false`. mtui has no engine control at all, and it gets **no docker socket**. Hostname `mtui-{shortid}`.
+    - mounts the world dir (which holds the game) so it can show and edit files, mods and config
     - on the `luanti` network, labelled `luanti-hosting.role=ui`; publishes its HTTP port (8080) on host TCP `{port}`, so the UI is reachable at `http://{fqdn}:{port}/`
-    - talks to the running engine only through mtui's companion mod (chat, players, console, stats). The mod reaches mtui at `http://mtui-{shortid}:8080` over the `luanti` network; the agent writes that URL, a shared key and `secure.http_mods` into `minetest.conf`. Whether mtui still copies its mod into `worldmods/` itself in this mode is a **to-check** item in mtui.
+    - talks to the running engine only through mtui's companion mod (chat, players, console, stats). The mod reaches mtui at `http://mtui-{shortid}:8080` over the `luanti` network; the agent writes that URL, a shared key and `secure.http_mods` into `minetest.conf`. With `INSTALL_MTUI_MOD=true` mtui clones its mod into `worldmods/mtui` itself, and writes the same URL (from its hostname) and key when the `minetest_config` feature is on.
   - **restarting the engine from mtui:** mtui asks the engine to shut down through the mod, and docker's restart policy brings it back up. Starting, stopping, upgrading and recreating the engine otherwise happen only through the manager and agent.
   - the engine's UDP `{port}` and mtui's TCP `{port}` use the same number with different protocols
   - since the agent starts every container itself, host paths no longer have to equal container paths. `/data` is still mounted at the same path in the agent for simplicity.
-- **Removal:** stop and remove the labelled containers (engine and mtui) and the network. With `purge_data=true` the world dir is deleted too. Without it the dir is moved to `/data/trash/{id}-{ts}`.
+- **Removal:** stop and remove the labelled containers (engine and mtui); the shared `luanti` network stays. With `purge_data=true` the world dir is deleted too. Without it the dir is moved to `/data/trash/{id}-{ts}`.
 - **Status:** the agent reports each server as `SETUP` (no game installed yet), `RUNNING`, `STARTING`, `ERROR(msg)` or `REMOVED`, derived mainly from the engine container (state, exit code, restart count). The mtui container's state is reported separately, so a broken mtui doesn't mark the game server as down.
 - **Relayed mode** (only when the desired state carries a `relay` block, see §4a):
   - no extra privileges and no host networking: the agent only opens outbound connections, which works behind NAT
@@ -252,7 +252,7 @@ Patterns carried over from mt-hosting-manager:
   - OAuth: `GITHUB_CLIENTID/SECRET`, `DISCORD_CLIENTID/SECRET`, `CDB_CLIENTID/SECRET`
   - DNS: `DNS_PROVIDER` (hetzner|none), `HETZNER_DNS_TOKEN`, `HETZNER_ZONE_NAME`, `SERVER_DOMAIN_SUFFIX` (e.g. `.luanti.example`)
   - `AGENT_IMAGE`, `RELAY_IMAGE`, `ACME_EMAIL` (default for the generated relay compose file), the standard `PG*` vars, `LOGLEVEL`
-- **Agent:** `MANAGER_URL`, `AGENT_ID`, `AGENT_TOKEN`, `DATA_DIR`, `PUBLIC_IPV4/6`, `POLL_INTERVAL`, `LOGLEVEL`
+- **Agent:** `MANAGER_URL`, `AGENT_ID`, `AGENT_TOKEN`, `DATA_DIR`, `PUBLIC_IPV4/6`, `POLL_INTERVAL`, `LOGLEVEL`, `ENGINE_IMAGE` / `UI_IMAGE` (repositories, default `ghcr.io/luanti-org/luanti` / `ghcr.io/minetest-go/mtui`), `MTUI_FEATURES`
 - **Relay:** `MANAGER_URL`, `RELAY_ID`, `RELAY_TOKEN`, `DATA_DIR`, `PUBLIC_IPV4/6`, `TUNNEL_PORT`, `POLL_INTERVAL`, `LOGLEVEL`. Traefik is configured by flags in the generated compose file (§4a).
 
 ## 7. Frontend pages (MVP)
@@ -277,7 +277,7 @@ Patterns carried over from mt-hosting-manager:
 4. [x] **Nodes:** admin CRUD, registration tokens, agent register and heartbeat endpoints, offline detection, admin UI with the install command.
 5. [x] **Agent v1:** register, persist credentials, heartbeat, and node bootstrap (the `luanti` network). → *MVP goal 2*
 6. [x] **Servers:** user CRUD, port allocation, desired-state and status endpoints, DNS provider (hetzner and none).
-7. [ ] **Agent reconcile:** create and remove the engine and mtui containers, the world and games dirs and minetest.conf (including the mtui mod settings), holding the engine back until a game is installed, engine upgrades, status reporting. → *MVP goal 3*
+7. [x] **Agent reconcile:** create and remove the engine and mtui containers, the world and games dirs and minetest.conf (including the mtui mod settings), holding the engine back until a game is installed, engine upgrades, status reporting. → *MVP goal 3*
 
 **After the MVP: relays**
 8. [ ] **Manager:** relay table and migration, relay CRUD and registration, relay API, relay port allocation, node assignment, the generated compose file, DNS for relayed servers, admin UI pages.
@@ -287,6 +287,7 @@ Patterns carried over from mt-hosting-manager:
 Explicitly out of scope for the MVP: billing, backups/S3, restore, custom domains, matterbridge, metrics, mail.
 
 ## 9. Verification
+- **Reconciler end-to-end:** `go test -tags e2e ./agent/reconcile/` runs the reconciler against the real docker daemon and images (see the comment in `e2e_test.go` for the `docker run` line): mtui answers, an embedded game starts the engine without restarts, removal cleans up.
 - **Unit and DB tests:** `go test ./... -p 1` against postgres in docker-compose. Cover repos, port allocation, token hashing and verification, desired-state assembly, and the reconcile planner (diff between desired and actual, including engine upgrades) with a fake docker client, including the "no game installed yet" case.
 - **Agent API contract:** httptest-based tests that run the real manager router against the real agent client from `agentapi`.
 - **End-to-end (manual, dev compose):**

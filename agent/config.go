@@ -16,7 +16,15 @@ type Config struct {
 	PollInterval time.Duration
 	// HeartbeatInterval is fixed in production; tests shorten it.
 	HeartbeatInterval time.Duration
+
+	EngineImage  string // image repository; the server's engine_version is the tag
+	UIImage      string // image repository; the server's ui_version is the tag
+	MtuiFeatures string // ENABLE_FEATURES passed to mtui
 }
+
+// DefaultMtuiFeatures leaves out mtui's shell: every server's mtui sits on
+// the shared luanti network, so a shell there could reach other servers.
+const DefaultMtuiFeatures = "api,luashell,modmanagement,minetest_config,signup"
 
 func ConfigFromEnv() (*Config, error) {
 	cfg := &Config{
@@ -28,6 +36,9 @@ func ConfigFromEnv() (*Config, error) {
 		PublicIPv6:        os.Getenv("PUBLIC_IPV6"),
 		PollInterval:      10 * time.Second,
 		HeartbeatInterval: 15 * time.Second,
+		EngineImage:       envOr("ENGINE_IMAGE", "ghcr.io/luanti-org/luanti"),
+		UIImage:           envOr("UI_IMAGE", "ghcr.io/minetest-go/mtui"),
+		MtuiFeatures:      envOr("MTUI_FEATURES", DefaultMtuiFeatures),
 	}
 	if v := os.Getenv("POLL_INTERVAL"); v != "" {
 		d, err := time.ParseDuration(v)

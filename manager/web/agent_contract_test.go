@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/luanti-hosting/luanti-hosting/agent"
+	"github.com/luanti-hosting/luanti-hosting/agent/docker"
 	"github.com/luanti-hosting/luanti-hosting/agentapi"
 	"github.com/luanti-hosting/luanti-hosting/manager/core"
 	"github.com/luanti-hosting/luanti-hosting/manager/testutil"
@@ -23,6 +24,16 @@ type contractDocker struct {
 }
 
 func (d *contractDocker) Version(context.Context) (string, error) { return "29.0.0", nil }
+
+func (d *contractDocker) EnsureImage(context.Context, string) error { return nil }
+
+func (d *contractDocker) Inspect(context.Context, string) (*docker.ContainerInfo, error) { return nil, nil }
+
+func (d *contractDocker) Run(context.Context, *docker.ContainerSpec) error { return nil }
+
+func (d *contractDocker) Start(context.Context, string) error { return nil }
+
+func (d *contractDocker) Remove(context.Context, string) error { return nil }
 
 func (d *contractDocker) EnsureNetwork(_ context.Context, name string) error {
 	d.mu.Lock()

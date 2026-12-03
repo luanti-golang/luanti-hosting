@@ -1,0 +1,395 @@
+// Package reconcile converges a node's docker state towards the desired state
+// and reports what it finds. It is declarative and idempotent: every pass
+// looks at what exists and fixes the difference, so the agent can be restarted
+// or interrupted at any point.
+package reconcile
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/luanti-hosting/luanti-hosting/agent/docker"
+	"github.com/luanti-hosting/luanti-hosting/agentapi"
+	"github.com/sirupsen/logrus"
+)
+
+const (
+	RoleEngine = "engine"
+	RoleUI     = "ui"
+
+	// LabelSpec holds a hash of the container's spec. A different hash (new
+	// version, port, settings) makes the reconciler recreate the container.
+	LabelSpec = "luanti-hosting.spec"
+
+	// EngineUID is the user the luanti image runs as. The world dir belongs
+	// to it so the engine can write the map; mtui runs as root.
+	EngineUID = 30000
+
+	mtuiPort = 8080
+)
+
+// Docker is the part of the docker daemon the reconciler uses.
+type Docker interface {
+	EnsureImage(ctx context.Context, ref string) error
+	Inspect(ctx context.Context, name string) (*docker.ContainerInfo, error)
+	Run(ctx context.Context, spec *docker.ContainerSpec) error
+	Start(ctx context.Context, name string) error
+	Remove(ctx context.Context, name string) error
+}
+
+type Config struct {
+	DataDir      string // same path on the host and in the agent container
+	EngineImage  string // repository, e.g. ghcr.io/luanti-org/luanti
+	UIImage      string // repository, e.g. ghcr.io/minetest-go/mtui
+	MtuiFeatures string // ENABLE_FEATURES for mtui
+}
+
+type Reconciler struct {
+	cfg    *Config
+	docker Docker
+	now    func() time.Time
+}
+
+func New(cfg *Config, d Docker) *Reconciler {
+	return &Reconciler{cfg: cfg, docker: d, now: time.Now}
+}
+
+var validID = regexp.MustCompile(`^[a-zA-Z0-9-]{8,64}$`)
+
+// names of a server's containers, from the id without dashes
+func shortID(id string) string {
+	s := strings.ReplaceAll(id, "-", "")
+	return s[:min(12, len(s))]
+}
+
+func EngineName(id string) string { return "engine-" + shortID(id) }
+func UIName(id string) string     { return "mtui-" + shortID(id) }
+
+func (r *Reconciler) serverDir(id string) string { return filepath.Join(r.cfg.DataDir, "servers", id) }
+func (r *Reconciler) worldDir(id string) string  { return filepath.Join(r.serverDir(id), "world") }
+
+// Apply converges every server in ds and returns the status report.
+func (r *Reconciler) Apply(ctx context.Context, ds *agentapi.DesiredState) *agentapi.StatusReport {
+	report := &agentapi.StatusReport{RevisionApplied: ds.Revision, Servers: []agentapi.ServerStatus{}}
+	for i := range ds.Servers {
+		s := &ds.Servers[i]
+		var st agentapi.ServerStatus
+		switch {
+		case !validID.MatchString(s.ID):
+			st = agentapi.ServerStatus{ID: s.ID, State: agentapi.ServerError, Message: "invalid server id"}
+		case s.State == agentapi.ServerAbsent:
+			st = r.remove(ctx, s)
+		default:
+			st = r.ensure(ctx, s)
+		}
+		if ctx.Err() != nil {
+			// interrupted: report nothing rather than half-true states
+			return nil
+		}
+		report.Servers = append(report.Servers, st)
+	}
+	return report
+}
+
+// ensure makes a server run: files, mtui, and the engine once a game is installed.
+func (r *Reconciler) ensure(ctx context.Context, s *agentapi.DesiredServer) agentapi.ServerStatus {
+	st := agentapi.ServerStatus{ID: s.ID}
+	fail := func(err error) agentapi.ServerStatus {
+		logrus.WithError(err).WithField("server", s.ID).Error("reconcile failed")
+		st.State = agentapi.ServerError
+		st.Message = err.Error()
+		r.observe(ctx, s, &st)
+		return st
+	}
+
+	if err := r.ensureFiles(s); err != nil {
+		return fail(err)
+	}
+	if err := r.ensureContainer(ctx, r.uiSpec(s)); err != nil {
+		return fail(err)
+	}
+
+	installed, err := gameInstalled(r.worldDir(s.ID))
+	if err != nil {
+		return fail(err)
+	}
+	if !installed {
+		// a fresh server: wait for the user to install a game in mtui,
+		// instead of letting the engine crash-loop without one
+		if err = r.docker.Remove(ctx, EngineName(s.ID)); err != nil {
+			return fail(err)
+		}
+		st.State = agentapi.ServerSetup
+		st.Message = "install a game in mtui"
+		r.observe(ctx, s, &st)
+		return st
+	}
+	if err = r.ensureContainer(ctx, r.engineSpec(s)); err != nil {
+		return fail(err)
+	}
+
+	r.observe(ctx, s, &st)
+	st.State, st.Message = engineState(st.Engine)
+	return st
+}
+
+// observe fills in the containers' states.
+func (r *Reconciler) observe(ctx context.Context, s *agentapi.DesiredServer, st *agentapi.ServerStatus) {
+	if info, err := r.docker.Inspect(ctx, EngineName(s.ID)); err == nil && info != nil {
+		st.Engine = &agentapi.ContainerState{State: info.State, Restarts: info.Restarts, Image: info.Image}
+	}
+	if info, err := r.docker.Inspect(ctx, UIName(s.ID)); err == nil && info != nil {
+		st.UI = &agentapi.ContainerState{State: info.State, Restarts: info.Restarts, Image: info.Image}
+	}
+}
+
+// engineState derives the server's state from its engine container. The mtui
+// container is reported separately and never marks the game server down.
+func engineState(c *agentapi.ContainerState) (agentapi.ServerState, string) {
+	if c == nil {
+		return agentapi.ServerStarting, ""
+	}
+	switch c.State {
+	case "running":
+		return agentapi.ServerRunning, ""
+	case "created":
+		return agentapi.ServerStarting, ""
+	case "restarting":
+		return agentapi.ServerError, fmt.Sprintf("the engine keeps crashing (%d restarts), see its log in mtui", c.Restarts)
+	}
+	return agentapi.ServerError, "the engine is " + c.State
+}
+
+// ensureContainer creates the container if it is missing or its spec changed
+// (e.g. a new version), and starts it if it was stopped.
+func (r *Reconciler) ensureContainer(ctx context.Context, spec *docker.ContainerSpec) error {
+	hash := specHash(spec)
+	spec.Labels[LabelSpec] = hash
+
+	cur, err := r.docker.Inspect(ctx, spec.Name)
+	if err != nil {
+		return err
+	}
+	if cur != nil && cur.Labels[LabelSpec] == hash {
+		switch cur.State {
+		case "exited", "created", "dead":
+			return r.docker.Start(ctx, spec.Name)
+		}
+		return nil // running, restarting (docker handles it), paused
+	}
+
+	// pull before removing, so a bad version keeps the old container running
+	if err = r.docker.EnsureImage(ctx, spec.Image); err != nil {
+		return err
+	}
+	if cur != nil {
+		logrus.WithFields(logrus.Fields{"container": spec.Name, "image": spec.Image}).Info("spec changed, recreating container")
+		if err = r.docker.Remove(ctx, spec.Name); err != nil {
+			return err
+		}
+	}
+	return r.docker.Run(ctx, spec)
+}
+
+func specHash(spec *docker.ContainerSpec) string {
+	labels := map[string]string{}
+	for k, v := range spec.Labels {
+		if k != LabelSpec {
+			labels[k] = v
+		}
+	}
+	c := *spec
+	c.Labels = labels
+	b, _ := json.Marshal(&c) // map keys are sorted, so this is stable
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:8])
+}
+
+func labels(id, role string) map[string]string {
+	return map[string]string{
+		docker.LabelManaged:  "true",
+		docker.LabelServerID: id,
+		docker.LabelRole:     role,
+	}
+}
+
+func serverName(s *agentapi.DesiredServer) string {
+	if s.FQDN != "" {
+		return s.FQDN
+	}
+	return "Luanti server " + shortID(s.ID)
+}
+
+// engineSpec: the luanti dedicated server on the world dir. The game is the
+// one mtui installed into world/game, which the engine loads as the world's
+// embedded game.
+func (r *Reconciler) engineSpec(s *agentapi.DesiredServer) *docker.ContainerSpec {
+	return &docker.ContainerSpec{
+		Name:  EngineName(s.ID),
+		Image: r.cfg.EngineImage + ":" + s.EngineVersion,
+		Cmd: []string{
+			"--world", "/world",
+			"--config", "/world/minetest.conf",
+			"--port", strconv.Itoa(s.Port),
+			"--logfile", "/world/debug.txt",
+		},
+		Labels:  labels(s.ID, RoleEngine),
+		Mounts:  []docker.Mount{{Source: r.worldDir(s.ID), Target: "/world"}},
+		Ports:   []docker.Port{{Host: s.Port, Container: s.Port, Proto: "udp"}},
+		Network: docker.NetworkName,
+	}
+}
+
+// uiSpec: mtui as view and admin tool. It gets no docker socket and cannot
+// start or stop the engine; its mod in the engine reaches it by hostname over
+// the luanti network.
+func (r *Reconciler) uiSpec(s *agentapi.DesiredServer) *docker.ContainerSpec {
+	name := UIName(s.ID)
+	return &docker.ContainerSpec{
+		Name:     name,
+		Hostname: name, // mtui writes http://{hostname}:8080 as mtui.url
+		Image:    r.cfg.UIImage + ":" + s.UIVersion,
+		Env: []string{
+			"WORLD_DIR=/world",
+			"MINETEST_CONFIG=/world/minetest.conf",
+			"TAIL_ENGINE_LOGFILE=/world/debug.txt",
+			"JWT_KEY=" + s.JWTKey,
+			"API_KEY=" + s.MtuiModKey,
+			"SERVER_NAME=" + serverName(s),
+			"INSTALL_MTUI_MOD=true",
+			"ENABLE_FEATURES=" + r.cfg.MtuiFeatures,
+			"COOKIE_SECURE=false", // served over plain http on the node's port
+		},
+		Labels:  labels(s.ID, RoleUI),
+		Mounts:  []docker.Mount{{Source: r.worldDir(s.ID), Target: "/world"}},
+		Ports:   []docker.Port{{Host: s.Port, Container: mtuiPort, Proto: "tcp"}},
+		Network: docker.NetworkName,
+	}
+}
+
+// ensureFiles creates the world dir with minetest.conf and world.mt. Existing
+// files are left alone: mtui and the user own them after the first start.
+func (r *Reconciler) ensureFiles(s *agentapi.DesiredServer) error {
+	world := r.worldDir(s.ID)
+	if err := os.MkdirAll(world, 0o755); err != nil {
+		return err
+	}
+	if err := chownEngine(world); err != nil {
+		return err
+	}
+	if err := writeIfMissing(filepath.Join(world, "minetest.conf"), minetestConf(s)); err != nil {
+		return err
+	}
+	return writeIfMissing(filepath.Join(world, "world.mt"), worldMT(s))
+}
+
+func minetestConf(s *agentapi.DesiredServer) string {
+	return strings.Join([]string{
+		"# written once by luanti-hosting; edit it in mtui",
+		"server_name = " + serverName(s),
+		"port = " + strconv.Itoa(s.Port),
+		"name = " + s.Admin,
+		"server_announce = false",
+		"",
+		"# connects the engine to mtui through mtui's mod",
+		"mtui.url = http://" + UIName(s.ID) + ":" + strconv.Itoa(mtuiPort),
+		"mtui.key = " + s.MtuiModKey,
+		"secure.http_mods = mtui",
+		"",
+	}, "\n")
+}
+
+func worldMT(s *agentapi.DesiredServer) string {
+	return strings.Join([]string{
+		"gameid = game", // the game mtui installs into world/game
+		"world_name = " + serverName(s),
+		"backend = sqlite3",
+		"player_backend = sqlite3",
+		"auth_backend = sqlite3",
+		"mod_storage_backend = sqlite3",
+		"",
+	}, "\n")
+}
+
+func writeIfMissing(path, content string) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if errors.Is(err, os.ErrExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(content)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		os.Remove(path)
+		return err
+	}
+	return chownEngine(path)
+}
+
+// chownEngine gives a path to the engine's user. Only root can, which the
+// agent is in production; tests running as a normal user skip it.
+func chownEngine(path string) error {
+	if os.Geteuid() != 0 {
+		return nil
+	}
+	return os.Chown(path, EngineUID, EngineUID)
+}
+
+// gameInstalled reports whether mtui has installed a game into world/game.
+func gameInstalled(world string) (bool, error) {
+	_, err := os.Stat(filepath.Join(world, "game", "game.conf"))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// remove deletes a server's containers and moves its data to the trash, or
+// deletes it with purge_data. Once nothing is left it reports REMOVED.
+func (r *Reconciler) remove(ctx context.Context, s *agentapi.DesiredServer) agentapi.ServerStatus {
+	st := agentapi.ServerStatus{ID: s.ID, State: agentapi.ServerRemoved}
+	err := errors.Join(
+		r.docker.Remove(ctx, EngineName(s.ID)),
+		r.docker.Remove(ctx, UIName(s.ID)),
+	)
+	if err == nil {
+		err = r.removeData(s)
+	}
+	if err != nil {
+		logrus.WithError(err).WithField("server", s.ID).Error("removal failed")
+		return agentapi.ServerStatus{ID: s.ID, State: agentapi.ServerError, Message: "removal failed: " + err.Error()}
+	}
+	return st
+}
+
+func (r *Reconciler) removeData(s *agentapi.DesiredServer) error {
+	dir := r.serverDir(s.ID)
+	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if s.PurgeData {
+		logrus.WithField("server", s.ID).Info("deleting server data")
+		return os.RemoveAll(dir)
+	}
+	trash := filepath.Join(r.cfg.DataDir, "trash")
+	if err := os.MkdirAll(trash, 0o700); err != nil {
+		return err
+	}
+	dst := filepath.Join(trash, fmt.Sprintf("%s-%d", s.ID, r.now().Unix()))
+	logrus.WithFields(logrus.Fields{"server": s.ID, "to": dst}).Info("moving server data to the trash")
+	return os.Rename(dir, dst)
+}

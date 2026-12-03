@@ -289,7 +289,14 @@ Patterns carried over from mt-hosting-manager:
 9. [ ] **Relay v1:** register, heartbeat, tunnel certificate, TLS tunnel server, UDP channel with MAC, UDP listeners and sessions, plain HTTP reverse proxy over the tunnel, Traefik HTTP-provider endpoint, status reporting.
 10. [ ] **Agent relayed mode:** tunnel certificate, mutual-TLS tunnel client (HTTP streams and UDP sessions), reconnect with backoff, `host-gateway` in the install command.
 
-Explicitly out of scope for the MVP: billing, backups/S3, restore, custom domains, matterbridge, metrics, mail.
+**After the relays: Postgres storage and backups** (§10)
+
+11. [ ] **Postgres sidecar:** `server.storage_backend` and `db_password`, the per-server network, the `db-{shortid}` container with health-gated engine start, merging the backend keys into `world.mt`, db status reporting, mtui against Postgres.
+12. [ ] **Jobs:** the `job` table, jobs in the desired state, job ids remembered on the agent, presigned S3 URLs from the manager, job progress in the UI.
+13. [ ] **Backups:** scheduled and manual `pg_dump` snapshots to S3, retention, restoring a snapshot.
+14. [ ] **SQLite export and import:** export via a temporary database and the engine's `--migrate`, import with a database swap and rollback, converting a SQLite server to Postgres, database major upgrades.
+
+Explicitly out of scope for the MVP: billing, backups/S3, restore, custom domains, matterbridge, metrics, mail. Storage and backups follow after the relays (§10).
 
 ## 9. Verification
 - **Reconciler end-to-end:** `go test -tags e2e ./agent/reconcile/` runs the reconciler against the real docker daemon and images (see the comment in `e2e_test.go` for the `docker run` line): mtui answers, an embedded game starts the engine without restarts, removal cleans up.
@@ -308,3 +315,78 @@ Explicitly out of scope for the MVP: billing, backups/S3, restore, custom domain
   - API contract: httptest tests for the relay endpoints, like the agent's
   - end-to-end in dev compose (no kernel features are needed, so this runs locally): add the relay and Traefik to the compose file, assign the local node to the relay, and check that a Luanti client can join via `localhost:{relay_port}` and that mtui answers through Traefik with the right `Host` header
   - end-to-end with real NAT (manual, two machines): the relay on a public VM, the node behind NAT. Check that players can join via `{fqdn}:{relay_port}`, that `https://{fqdn}/` serves mtui with a valid certificate, and that unassigning the relay closes the listeners, the Traefik routers and the tunnel.
+
+## 10. Postgres storage and backups (post-MVP)
+Luanti can keep all four of its stores in Postgres: the map, players, auth and mod storage (`backend`, `player_backend`, `auth_backend`, `mod_storage_backend = postgresql`, with `pgsql_connection`, `pgsql_player_connection`, `pgsql_auth_connection` and `pgsql_mod_storage_connection` in `world.mt`). The official engine image already supports this: `ghcr.io/luanti-org/luanti` (checked with 5.18.1) links `libpq` and `libsqlite3` and has `--migrate`, `--migrate-players`, `--migrate-auth` and `--migrate-mod-storage`, which convert each store between SQLite and Postgres in both directions. Exports and imports are built on these flags, so the hosting never has to follow changes to Luanti's database schemas.
+
+### Placement: one Postgres container per server
+- Each Postgres server gets its own **db container `db-{shortid}`**, created and owned by the agent like the engine and mtui:
+  - image `{DB_IMAGE}:{db_version}` (agent env `DB_IMAGE`, default `postgres`; manager env `DEFAULT_DB_VERSION`, e.g. `17-alpine`)
+  - data in `/data/servers/{id}/postgres`, next to the world dir and **not inside it**, so mtui's file browser and the engine's mods cannot read the database files
+  - env `POSTGRES_USER=luanti`, `POSTGRES_DB=luanti`, `POSTGRES_PASSWORD` (= `server.db_password`)
+  - small-instance settings passed as flags (e.g. `shared_buffers=64MB`, `max_connections=20`) and lower autovacuum thresholds, since the `blocks` table is mostly rewrites of `bytea` values and bloats quickly
+  - labelled `luanti-hosting.role=db`, restart policy `unless-stopped`, a `pg_isready` healthcheck, no published port
+- **Per-server network `srv-{shortid}`** (docker `internal`, no outside access): the db container joins only this network, with the alias `postgres`. The engine and mtui join it in addition to `luanti`. The connection string is the same for every server (`host=postgres user=luanti dbname=luanti password=…`), and other servers' containers cannot reach the database at all.
+- **Why per server and not one per node:** strong isolation without roles and grants, a crash or bloat stays within one server, deleting a server deletes everything, and moving a server between nodes later moves one directory. The cost is roughly 30–50 MB of RAM and one more container per server.
+- **Startup order:** the agent creates the db container first and creates the engine only once it is healthy (and, as before, once a game is installed). A db container that is not healthy keeps the server in `STARTING` with the message "waiting for database".
+- **`world.mt` ownership:** for Postgres servers the agent **merges** the four backend keys and the four `pgsql_*` connection keys into `world.mt` on every reconcile, and leaves `gameid` and all other keys alone. An edit in mtui therefore cannot point the engine at another database. The storage settings are part of the engine's spec hash, so a change recreates the engine.
+- **mtui** joins the server network and reads the same connection keys from `world.mt` (mtui's database library, minetest-go/mtdb, supports SQLite and Postgres). Login, the player list and mod storage have to be tested against Postgres.
+- **SQLite stays the default.** Postgres is chosen per server at creation (`storage_backend`). Changing it later is a migration job (see below). SQLite servers get no db container and no server network.
+- **Status:** the agent reports the db container separately (`db:{state, image}`), like mtui. A server is shown as down when its database is down, since the engine cannot run without it.
+- **Removal:** the db container and the `srv-{shortid}` network are removed with the engine and mtui. With `purge_data=true` the agent also deletes `/data/servers/{id}/postgres`. Without it, the whole `/data/servers/{id}` (world and database) moves to `/data/trash/{id}-{ts}`.
+- **Database major upgrades:** a new `db_version` with the same major only recreates the container. A new major cannot start on the old data directory, so it runs as an upgrade job: dump with the old image, restore into a fresh data directory with the new one, swap the directories, keep the old one for rollback.
+
+### Data model and protocol additions
+| table | key columns |
+|---|---|
+| `server` (new columns) | storage_backend (SQLITE3/POSTGRESQL), db_version, db_password, db_state, db_image |
+| `job` | id, server_id, user_id, type (BACKUP/EXPORT/IMPORT/MIGRATE/DB_UPGRADE), state (PENDING/RUNNING/DONE/ERROR), progress, message, object_key, size, sha256, created, started, finished |
+
+- `db_password` is generated by the manager (like `jwt_key` and `mtui_mod_key`) and sent in the desired state, so the agent keeps no state of its own and a server can be moved or rebuilt from the manager's data.
+- Desired state per server gains `storage: {backend, db_version, db_password}` and `jobs: [{id, type, upload_url?, download_url?}]`. Jobs travel in the desired state, so they wake the agent through the normal revision bump.
+- The agent writes each finished job id to `/data/servers/{id}/jobs/{job_id}` and never runs a job twice, so reconcile stays idempotent across agent restarts. Status reports carry `jobs: [{id, state, progress, message, size, sha256}]`.
+- **S3 without credentials on nodes:** the manager holds the S3 credentials and puts **presigned URLs** into each job: a PUT URL for the agent to upload a snapshot or export, a GET URL for the agent to fetch an import. Users download exports and upload imports through presigned URLs from the manager too, so world files never pass through the manager. Manager env: `S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_REGION`.
+- Jobs on servers whose node is OFFLINE stay PENDING. Only one job per server runs at a time.
+
+### Backups: native snapshots
+- A **snapshot** is `pg_dump -Fc luanti`, run by the agent with `docker exec` in the server's db container and streamed straight to the presigned URL. `pg_dump` reads one consistent snapshot while the server keeps running, so there is no downtime.
+- The manager schedules snapshots (e.g. daily) and users can start one by hand. Retention: the last N snapshots plus one per week, set per server. The manager deletes expired objects.
+- **Restoring a snapshot:** stop the engine (state `RESTORING`), `pg_restore` into a new database `luanti_new`, rename `luanti` to `luanti_old` and `luanti_new` to `luanti` (no open connections while the engine is stopped), start the engine. `luanti_old` is dropped after 7 days or when the user confirms.
+- Snapshots contain only the database. Game, mods and other files in the world dir are part of the SQLite export, not of the snapshot.
+
+### Export: Postgres to a SQLite world, without downtime
+1. `pg_dump -Fc` the server's database and `pg_restore` it into a temporary database `luanti_export_{ts}` in the same db container.
+2. Make a scratch world dir whose `world.mt` points all four backends at the temporary database.
+3. Run a one-off container from the **server's own engine image** on the server network:
+   ```
+   luantiserver --world /w --migrate sqlite3
+   luantiserver --world /w --migrate-players sqlite3
+   luantiserver --world /w --migrate-auth sqlite3
+   luantiserver --world /w --migrate-mod-storage sqlite3
+   ```
+   `--migrate` rewrites `world.mt` to SQLite when it succeeds, so the scratch dir is then a valid SQLite world.
+4. Add `game/`, `worldmods/`, other files mods wrote into the world dir, and `minetest.conf` without secrets (no mtui key, no `secure.http_mods` entry for mtui).
+5. Tar it, upload it to the presigned URL, report size and sha256, drop the temporary database and the scratch dir.
+
+The result is an ordinary Luanti world: it runs in singleplayer, on any other host, or as an import here. Using the same engine version as the server keeps the SQLite schema matching what the user runs.
+
+### Import: a SQLite world to Postgres
+1. **Fetch and check** the tarball: size limits, no absolute paths or `..` when extracting, `PRAGMA integrity_check` on every `.sqlite` file. The uploaded `world.mt` is not trusted: only `gameid` is taken from it, all backend and connection keys are dropped.
+2. **Stop the engine** (state `RESTORING`).
+3. **Load** into a new database `luanti_new`: a one-off engine container on a scratch world (SQLite as source, the new database as target) runs `--migrate postgresql`, `--migrate-players postgresql`, `--migrate-auth postgresql` and `--migrate-mod-storage postgresql`.
+4. **Swap** the databases as for a snapshot restore and copy the non-database files into the world dir.
+5. **Start**: the agent merges the `world.mt` keys again and starts the engine. `luanti_old` is kept for rollback.
+
+- **Converting a SQLite server to Postgres** (`MIGRATE` job) is the same flow with the server's own world dir as source: the agent creates the db container, migrates, switches `world.mt` and keeps the `.sqlite` files as `*.sqlite.pre-postgres` until the user removes them. Converting back to SQLite is an export applied in place.
+- An import into a SQLite server just replaces the world files and needs no migration.
+- If `--migrate` turns out too slow for maps of several GB (it inserts one block at a time), a later optimisation is bulk-loading `blocks` with `COPY`. Measure first.
+
+### Frontend
+- *Create server*: storage (SQLite default, or Postgres).
+- *Server detail*: a **Backups** tab with snapshots (create, download, restore, delete), exports (create, download), import (upload a world tarball), "convert to Postgres", and the running job with its progress.
+- *Admin*: S3 settings check and storage use per server.
+
+### Verification
+- **Unit and DB tests:** job assembly in the desired state, presigned URL generation, retention, the reconcile planner with db containers (startup order, `world.mt` merging, removal and trash).
+- **Reconciler end-to-end** (`-tags e2e`): a Postgres server starts its db container, then the engine, and writes map blocks into Postgres. A snapshot, a restore, an export and a re-import of that export round-trip a placed node and a player's inventory. An export opens as a normal world with the plain engine image.
+- **Isolation:** a container on another server's network cannot reach `postgres` of a different server.

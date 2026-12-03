@@ -1,5 +1,7 @@
 # Architecture: luanti-hosting (manager + agent + relay)
 
+![Architecture overview](luanti-hosting-architecture.svg)
+
 ## Context
 A new project, separate from mt-hosting-manager. Today the manager provisions Hetzner VMs itself and pushes files over SSH. The new design turns that around. Admins bring their own docker hosts ("nodes") and run an **agent** on each one. The agent registers with the **manager** and then pulls the desired state over REST/HTTPS. Users create Luanti servers in the manager's web UI, and the agents deploy them: the agent runs the Luanti engine itself, and mtui runs next to it only as a view and admin tool. Nodes that players cannot reach directly (behind NAT or carrier-grade NAT) are put behind a **relay**: a host with a public IP that accepts the game's UDP traffic and the mtui HTTP traffic and forwards both itself, over a TLS-encrypted tunnel connection that the node's agent opens to the relay. A Traefik instance next to the relay terminates TLS for mtui.
 

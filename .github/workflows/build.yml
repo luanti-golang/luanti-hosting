@@ -26,6 +26,12 @@ jobs:
       LOGLEVEL: debug
     steps:
       - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Frontend
+        working-directory: manager/public
+        run: npm ci && npm run jshint && npm run bundle
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod

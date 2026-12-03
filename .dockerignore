@@ -1,0 +1,5 @@
+manager/public/node_modules
+manager/public/lib/*
+!manager/public/lib/README.md
+manager/public/js/bundle.js*
+.git

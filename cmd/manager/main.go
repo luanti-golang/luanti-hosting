@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/luanti-hosting/luanti-hosting/manager/db"
+	"github.com/luanti-hosting/luanti-hosting/manager/public"
 	"github.com/luanti-hosting/luanti-hosting/manager/types"
 	"github.com/luanti-hosting/luanti-hosting/manager/web"
 	"github.com/sirupsen/logrus"
@@ -35,11 +36,20 @@ func main() {
 	if err = db.Migrate(sqlDB); err != nil {
 		logrus.WithError(err).Fatal("database migration failed")
 	}
-	_ = db.NewRepositories(g) // handed to core/web from step 3 on
+	repos := db.NewRepositories(g)
+
+	var static http.Handler
+	if cfg.Webdev {
+		// serve the frontend from disk so changes show up without a rebuild
+		logrus.Info("webdev: serving frontend from manager/public")
+		static = http.FileServer(http.Dir("manager/public"))
+	} else {
+		static = http.FileServer(http.FS(public.Webapp))
+	}
 
 	srv := &http.Server{
 		Addr:              ":8080",
-		Handler:           web.NewRouter(Version),
+		Handler:           web.NewApi(repos, cfg, Version).Router(static),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 

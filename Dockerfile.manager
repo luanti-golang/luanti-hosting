@@ -1,8 +1,18 @@
+FROM node:24-alpine AS ui
+WORKDIR /ui
+COPY manager/public/package.json manager/public/package-lock.json ./
+COPY manager/public/scripts ./scripts
+RUN npm ci
+COPY manager/public/ .
+RUN npm run jshint && npm run bundle
+
 FROM golang:1.26 AS build
 WORKDIR /src
 COPY go.* ./
 RUN go mod download
 COPY . .
+COPY --from=ui /ui/lib ./manager/public/lib
+COPY --from=ui /ui/js ./manager/public/js
 ARG VERSION=dev
 RUN CGO_ENABLED=0 go build -ldflags "-s -w -X main.Version=${VERSION}" -o /out/manager ./cmd/manager
 

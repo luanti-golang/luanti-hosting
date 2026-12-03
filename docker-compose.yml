@@ -1,5 +1,13 @@
 # dev environment: postgres, manager, and a local agent using the host docker socket
 services:
+  ui:
+    # installs the frontend libraries into manager/public/lib once, then exits
+    image: node:24-alpine
+    volumes:
+      - ".:/src"
+    working_dir: /src/manager/public
+    command: ["npm", "ci"]
+
   postgres:
     image: postgres:17
     restart: always
@@ -31,7 +39,10 @@ services:
       WEBDEV: "true"
       DNS_PROVIDER: none
     depends_on:
-      - postgres
+      postgres:
+        condition: service_started
+      ui:
+        condition: service_completed_successfully
     ports:
       - "8080:8080"
     command: ["go", "run", "./cmd/manager"]

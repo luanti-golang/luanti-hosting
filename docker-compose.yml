@@ -1,0 +1,81 @@
+# dev environment: postgres, manager, and a local agent using the host docker socket
+services:
+  postgres:
+    image: postgres:17
+    restart: always
+    environment:
+      POSTGRES_PASSWORD: enter
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    command: ["postgres", "-c", "log_statement=all"]
+
+  manager:
+    image: golang:1.26
+    stop_grace_period: 1m
+    volumes:
+      - ".:/src"
+      - "go_dir:/go"
+      - "go_cache:/root/.cache"
+    working_dir: /src
+    environment:
+      PGUSER: postgres
+      PGPASSWORD: enter
+      PGHOST: postgres
+      PGDATABASE: postgres
+      PGPORT: 5432
+      LOGLEVEL: debug
+      BASEURL: http://localhost:8080
+      COOKIE_SECURE: "false"
+      WEBDEV: "true"
+      DNS_PROVIDER: none
+    depends_on:
+      - postgres
+    ports:
+      - "8080:8080"
+    command: ["go", "run", "./cmd/manager"]
+
+  agent:
+    image: golang:1.26
+    profiles: ["agent"] # start with: docker compose --profile agent up
+    volumes:
+      - ".:/src"
+      - "go_dir:/go"
+      - "go_cache:/root/.cache"
+      - "/var/run/docker.sock:/var/run/docker.sock"
+      - "/tmp/luanti-hosting-data:/tmp/luanti-hosting-data" # same path inside and out
+    working_dir: /src
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      MANAGER_URL: http://manager:8080
+      AGENT_ID: ${AGENT_ID:-}
+      AGENT_TOKEN: ${AGENT_TOKEN:-}
+      DATA_DIR: /tmp/luanti-hosting-data
+      LOGLEVEL: debug
+    depends_on:
+      - manager
+    command: ["go", "run", "./cmd/agent"]
+
+  integration-test:
+    image: golang:1.26
+    profiles: ["test"] # run with: docker compose run --rm integration-test
+    depends_on:
+      - postgres
+    volumes:
+      - ".:/src"
+      - "go_dir:/go"
+      - "go_cache:/root/.cache"
+    working_dir: /src
+    environment:
+      PGUSER: postgres
+      PGPASSWORD: enter
+      PGHOST: postgres
+      PGDATABASE: postgres
+      PGPORT: 5432
+      LOGLEVEL: debug
+    command: ["go", "test", "./...", "-p", "1", "-cover"]
+
+volumes:
+  postgres: {}
+  go_dir: {}
+  go_cache: {}

@@ -1,0 +1,107 @@
+// Package agentapi holds the REST contract between the manager and its agents.
+// Both binaries import it, so the wire format cannot drift between them.
+package agentapi
+
+// ProtocolVersion is sent by agents in the ProtocolHeader on every call.
+// The manager answers incompatible versions with 426 Upgrade Required.
+const ProtocolVersion = 1
+
+const (
+	ProtocolHeader = "X-Agent-Protocol"
+	BasePath       = "/api/agent/v1"
+)
+
+// POST {BasePath}/register
+
+type RegisterRequest struct {
+	AgentID           string `json:"agent_id"`
+	RegistrationToken string `json:"registration_token"`
+	AgentVersion      string `json:"agent_version"`
+	DockerVersion     string `json:"docker_version"`
+	IPv4              string `json:"ipv4,omitempty"`
+	IPv6              string `json:"ipv6,omitempty"`
+}
+
+type RegisterResponse struct {
+	AgentSecret string `json:"agent_secret"`
+}
+
+// POST {BasePath}/heartbeat
+
+type HeartbeatRequest struct {
+	AgentVersion string             `json:"agent_version"`
+	IPv4         string             `json:"ipv4,omitempty"`
+	IPv6         string             `json:"ipv6,omitempty"`
+	DiskFree     int64              `json:"disk_free"`
+	Containers   []ManagedContainer `json:"containers"`
+}
+
+type ManagedContainer struct {
+	ServerID string `json:"server_id"`
+	Role     string `json:"role"` // engine | ui
+	Name     string `json:"name"`
+	Image    string `json:"image"`
+	State    string `json:"state"`
+}
+
+type HeartbeatResponse struct {
+	DesiredRevision int64 `json:"desired_revision"`
+}
+
+// GET {BasePath}/desired-state
+
+type ServerPresence string
+
+const (
+	ServerPresent ServerPresence = "PRESENT"
+	ServerAbsent  ServerPresence = "ABSENT"
+)
+
+type DesiredState struct {
+	Revision int64           `json:"revision"`
+	Servers  []DesiredServer `json:"servers"`
+}
+
+type DesiredServer struct {
+	ID            string         `json:"id"`
+	FQDN          string         `json:"fqdn"`
+	Port          int            `json:"port"`
+	EngineVersion string         `json:"engine_version"`
+	UIVersion     string         `json:"ui_version"`
+	JWTKey        string         `json:"jwt_key"`
+	MtuiModKey    string         `json:"mtui_mod_key"`
+	Admin         string         `json:"admin"`
+	State         ServerPresence `json:"state"`
+	PurgeData     bool           `json:"purge_data"`
+}
+
+// POST {BasePath}/status
+
+type ServerState string
+
+const (
+	ServerSetup    ServerState = "SETUP"
+	ServerStarting ServerState = "STARTING"
+	ServerRunning  ServerState = "RUNNING"
+	ServerError    ServerState = "ERROR"
+	ServerRemoved  ServerState = "REMOVED"
+)
+
+type StatusReport struct {
+	RevisionApplied int64          `json:"revision_applied"`
+	Servers         []ServerStatus `json:"servers"`
+}
+
+type ServerStatus struct {
+	ID      string          `json:"id"`
+	State   ServerState     `json:"state"`
+	Message string          `json:"message,omitempty"`
+	Engine  *ContainerState `json:"engine,omitempty"`
+	UI      *ContainerState `json:"ui,omitempty"`
+}
+
+type ContainerState struct {
+	State    string `json:"state"`
+	Restarts int    `json:"restarts"`
+	Image    string `json:"image"`
+}

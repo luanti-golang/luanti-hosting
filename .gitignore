@@ -1,0 +1,4 @@
+/manager
+/agent
+*.cov
+.env

@@ -40,9 +40,10 @@ func main() {
 
 	var static http.Handler
 	if cfg.Webdev {
-		// serve the frontend from disk so changes show up without a rebuild
-		logrus.Info("webdev: serving frontend from manager/public")
-		static = http.FileServer(http.Dir("manager/public"))
+		// serve the built frontend from disk, so `npm run watch` rebuilds show up
+		// without restarting the manager
+		logrus.Info("webdev: serving frontend from manager/public/dist")
+		static = http.FileServer(http.Dir("manager/public/dist"))
 	} else {
 		static = http.FileServer(http.FS(public.Webapp))
 	}

@@ -1,7 +1,0 @@
-{
-	"esversion": 11,
-	"module": true,
-	"browser": true,
-	"devel": true,
-	"globals": { "Vue": false, "VueRouter": false }
-}

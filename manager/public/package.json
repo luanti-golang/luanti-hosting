@@ -2,10 +2,12 @@
   "name": "luanti-hosting-manager-ui",
   "private": true,
   "version": "1.0.0",
+  "type": "module",
   "scripts": {
-    "postinstall": "node scripts/copy-libs.js",
-    "jshint": "jshint js/",
-    "bundle": "rollup -c rollup.config.mjs"
+    "dev": "vite",
+    "build": "vue-tsc --build && vite build",
+    "watch": "vite build --watch --mode development",
+    "typecheck": "vue-tsc --build"
   },
   "dependencies": {
     "@fortawesome/fontawesome-free": "^6.7.2",
@@ -14,7 +16,11 @@
     "vue-router": "^4.5.0"
   },
   "devDependencies": {
-    "jshint": "^2.13.6",
-    "rollup": "^4.30.0"
+    "@types/node": "^24.0.0",
+    "@vitejs/plugin-vue": "^6.0.0",
+    "@vue/tsconfig": "^0.9.0",
+    "typescript": "^5.9.0",
+    "vite": "^8.0.0",
+    "vue-tsc": "^3.0.0"
   }
 }

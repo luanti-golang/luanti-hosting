@@ -15,6 +15,16 @@ docker compose --profile agent up agent    # local agent (needs AGENT_ID/AGENT_T
 docker compose run --rm integration-test   # tests against postgres
 ```
 
-The frontend (`manager/public`, Vue 3 without a build step for development) needs its
-libraries installed once: `cd manager/public && npm ci` (the compose `ui` service does this).
-With `WEBDEV=true` the manager serves it straight from disk.
+The frontend (`manager/public`) is Vue 3 with single-file components and TypeScript, built
+by Vite into `manager/public/dist`, which the manager binary embeds:
+
+```sh
+cd manager/public
+npm ci
+npm run build      # type-check (vue-tsc) and build into dist/
+npm run watch      # rebuild dist/ on every change (the compose `ui` service runs this)
+npm run dev        # vite dev server with hot reload on :5173, proxying the API to
+                   # MANAGER_URL (default http://localhost:8080)
+```
+
+With `WEBDEV=true` the manager serves `dist/` from disk instead of the embedded copy.

@@ -1,12 +1,12 @@
 # dev environment: postgres, manager, and a local agent using the host docker socket
 services:
   ui:
-    # installs the frontend libraries into manager/public/lib once, then exits
+    # installs the frontend dependencies, then rebuilds manager/public/dist on every change
     image: node:24-alpine
     volumes:
       - ".:/src"
     working_dir: /src/manager/public
-    command: ["npm", "ci"]
+    command: ["sh", "-c", "npm ci && npm run watch"]
 
   postgres:
     image: postgres:17
@@ -42,7 +42,7 @@ services:
       postgres:
         condition: service_started
       ui:
-        condition: service_completed_successfully
+        condition: service_started
     ports:
       - "8080:8080"
     command: ["go", "run", "./cmd/manager"]

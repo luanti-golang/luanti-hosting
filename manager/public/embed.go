@@ -1,11 +1,21 @@
 // Package public holds the manager's web frontend.
 package public
 
-import "embed"
+import (
+	"embed"
+	"io/fs"
+)
 
-// Webapp is the built frontend. lib/ is filled by `npm ci` (postinstall copies
-// the vendored libraries there) and js/bundle.js by `npm run bundle`; without
-// them the app falls back to loading js/main.js as an ES module.
-//
-//go:embed index.html js assets lib
-var Webapp embed.FS
+//go:embed dist
+var dist embed.FS
+
+// Webapp is the built frontend, filled by `npm run build` (vite writes it to
+// dist/). Before the first build it holds only dist/README.md.
+var Webapp fs.FS
+
+func init() {
+	var err error
+	if Webapp, err = fs.Sub(dist, "dist"); err != nil {
+		panic(err)
+	}
+}

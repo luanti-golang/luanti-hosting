@@ -17,9 +17,10 @@ type Config struct {
 	// HeartbeatInterval is fixed in production; tests shorten it.
 	HeartbeatInterval time.Duration
 
-	EngineImage  string // image repository; the server's engine_version is the tag
-	UIImage      string // image repository; the server's ui_version is the tag
-	MtuiFeatures string // ENABLE_FEATURES passed to mtui
+	EngineImage   string // image repository; the server's engine_version is the tag
+	UIImage       string // image repository; the server's ui_version is the tag
+	MtuiFeatures  string // ENABLE_FEATURES passed to mtui
+	ProvisionGame string // PROVISION_GAME passed to mtui: git url of the game it installs
 
 	// Proxy holds the host's proxy variables (http_proxy, HTTPS_PROXY, ...),
 	// passed on to the containers the agent starts.
@@ -34,9 +35,10 @@ var ProxyVars = []string{
 	"no_proxy", "NO_PROXY",
 }
 
-// DefaultMtuiFeatures leaves out mtui's shell: every server's mtui sits on
-// the shared luanti network, so a shell there could reach other servers.
-const DefaultMtuiFeatures = "api,luashell,modmanagement,minetest_config,signup"
+const (
+	DefaultMtuiFeatures  = "api,shell,luashell,minetest_config,modmanagement,signup,chat,minetest_web"
+	DefaultProvisionGame = "https://github.com/luanti-org/minetest_game"
+)
 
 func ConfigFromEnv() (*Config, error) {
 	cfg := &Config{
@@ -51,6 +53,7 @@ func ConfigFromEnv() (*Config, error) {
 		EngineImage:       envOr("ENGINE_IMAGE", "ghcr.io/luanti-org/luanti"),
 		UIImage:           envOr("UI_IMAGE", "ghcr.io/minetest-go/mtui"),
 		MtuiFeatures:      envOr("MTUI_FEATURES", DefaultMtuiFeatures),
+		ProvisionGame:     envOr("PROVISION_GAME", DefaultProvisionGame),
 		Proxy:             map[string]string{},
 	}
 	for _, k := range ProxyVars {

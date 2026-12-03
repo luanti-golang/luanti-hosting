@@ -102,6 +102,7 @@ func setup(t *testing.T) (*reconcile.Reconciler, *fakeDocker, string) {
 	f := newFake()
 	r := reconcile.New(&reconcile.Config{
 		DataDir: dir, EngineImage: "luanti", UIImage: "mtui", MtuiFeatures: "api,modmanagement",
+		ProvisionGame: "https://example.com/game",
 	}, f)
 	return r, f, dir
 }
@@ -133,6 +134,9 @@ func TestFreshServerWaitsForGame(t *testing.T) {
 	assert.Contains(t, ui.Env, "API_KEY=modkey")
 	assert.Contains(t, ui.Env, "JWT_KEY=jwt")
 	assert.Contains(t, ui.Env, "ENABLE_FEATURES=api,modmanagement")
+	assert.Contains(t, ui.Env, "PROVISION_GAME=https://example.com/game")
+	assert.Contains(t, ui.Env, "INSTALL_MTUI_MOD=true")
+	assert.Contains(t, ui.Env, "TAIL_ENGINE_LOGFILE=/world/debug.txt")
 	for _, m := range ui.Mounts {
 		assert.NotContains(t, m.Source, "docker.sock")
 	}

@@ -61,11 +61,12 @@ func New(cfg *Config, version string, d Docker) *Agent {
 		docker:  d,
 		trigger: make(chan struct{}, 1),
 		reconciler: reconcile.New(&reconcile.Config{
-			DataDir:      cfg.DataDir,
-			EngineImage:  cfg.EngineImage,
-			UIImage:      cfg.UIImage,
-			MtuiFeatures: cfg.MtuiFeatures,
-			Proxy:        cfg.Proxy,
+			DataDir:       cfg.DataDir,
+			EngineImage:   cfg.EngineImage,
+			UIImage:       cfg.UIImage,
+			MtuiFeatures:  cfg.MtuiFeatures,
+			ProvisionGame: cfg.ProvisionGame,
+			Proxy:         cfg.Proxy,
 		}, d),
 	}
 }

@@ -50,10 +50,11 @@ type Docker interface {
 }
 
 type Config struct {
-	DataDir      string // same path on the host and in the agent container
-	EngineImage  string // repository, e.g. ghcr.io/luanti-org/luanti
-	UIImage      string // repository, e.g. ghcr.io/minetest-go/mtui
-	MtuiFeatures string // ENABLE_FEATURES for mtui
+	DataDir       string // same path on the host and in the agent container
+	EngineImage   string // repository, e.g. ghcr.io/luanti-org/luanti
+	UIImage       string // repository, e.g. ghcr.io/minetest-go/mtui
+	MtuiFeatures  string // ENABLE_FEATURES for mtui
+	ProvisionGame string // PROVISION_GAME for mtui: the game it installs into world/game
 	// Proxy holds proxy variables (http_proxy, HTTPS_PROXY, no_proxy, ...)
 	// from the host, set on every container.
 	Proxy map[string]string
@@ -275,6 +276,7 @@ func (r *Reconciler) uiSpec(s *agentapi.DesiredServer) *docker.ContainerSpec {
 			"SERVER_NAME=" + serverName(s),
 			"INSTALL_MTUI_MOD=true",
 			"ENABLE_FEATURES=" + r.cfg.MtuiFeatures,
+			"PROVISION_GAME=" + r.cfg.ProvisionGame,
 			"COOKIE_SECURE=false", // served over plain http on the node's port
 		}, r.proxyEnv()...),
 		Labels:  labels(s.ID, RoleUI),

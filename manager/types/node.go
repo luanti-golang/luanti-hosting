@@ -28,6 +28,15 @@ type Node struct {
 	DesiredRevision       int64     `json:"desired_revision" gorm:"column:desired_revision"`
 	RevisionApplied       int64     `json:"revision_applied" gorm:"column:revision_applied"`
 	Created               int64     `json:"created" gorm:"column:created"`
+
+	// RelayID is the relay the node is behind; nil means players reach it directly
+	RelayID               *string `json:"relay_id" gorm:"column:relay_id"`
+	TunnelCertFingerprint string  `json:"tunnel_cert_fingerprint" gorm:"column:tunnel_cert_fingerprint"`
+	// tunnel status as last reported by the relay
+	TunnelConnected bool  `json:"tunnel_connected" gorm:"column:tunnel_connected"`
+	TunnelSince     int64 `json:"tunnel_since" gorm:"column:tunnel_since"`
+	TunnelRxBytes   int64 `json:"tunnel_rx_bytes" gorm:"column:tunnel_rx_bytes"`
+	TunnelTxBytes   int64 `json:"tunnel_tx_bytes" gorm:"column:tunnel_tx_bytes"`
 }
 
 func (*Node) TableName() string {

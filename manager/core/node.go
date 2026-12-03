@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/luanti-hosting/luanti-hosting/agentapi"
+	"github.com/luanti-hosting/luanti-hosting/manager/db"
 	"github.com/luanti-hosting/luanti-hosting/manager/types"
 	"github.com/sirupsen/logrus"
 )
@@ -185,7 +186,18 @@ func (c *Core) SetNodeDisabled(id string, disabled bool, adminID string) (*types
 	if state == n.State {
 		return n, nil
 	}
-	if err = c.repos.NodeRepo.UpdateColumns(id, map[string]any{"state": state}); err != nil {
+	err = c.repos.Transaction(func(tx *db.Repositories) error {
+		if err := tx.NodeRepo.UpdateColumns(id, map[string]any{"state": state}); err != nil {
+			return err
+		}
+		if n.RelayID != nil {
+			// the relay accepts only enabled nodes
+			_, err := tx.RelayRepo.IncrementRevision(*n.RelayID)
+			return err
+		}
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
 	c.AddAuditLog(&types.AuditLog{Type: types.AuditLogNodeStateChanged, UserID: &adminID, NodeID: &n.ID,
@@ -210,7 +222,17 @@ func (c *Core) DeleteNode(id, adminID string) error {
 	if count > 0 {
 		return ErrNodeHasServers
 	}
-	if err = c.repos.NodeRepo.Delete(id); err != nil {
+	err = c.repos.Transaction(func(tx *db.Repositories) error {
+		if err := tx.NodeRepo.Delete(id); err != nil {
+			return err
+		}
+		if n.RelayID != nil {
+			_, err := tx.RelayRepo.IncrementRevision(*n.RelayID)
+			return err
+		}
+		return nil
+	})
+	if err != nil {
 		return err
 	}
 	c.AddAuditLog(&types.AuditLog{Type: types.AuditLogNodeRemoved, UserID: &adminID, NodeID: &n.ID, Message: n.Name})
@@ -292,7 +314,13 @@ func (c *Core) AuthenticateAgent(id, secret string) (*types.Node, error) {
 }
 
 // AgentHeartbeat records a heartbeat and returns the node's desired revision.
+// A new tunnel certificate fingerprint of a relayed node reaches its relay
+// through the relay's desired state.
 func (c *Core) AgentHeartbeat(n *types.Node, req *agentapi.HeartbeatRequest, remoteIP string) (*agentapi.HeartbeatResponse, error) {
+	fp, err := normalizeFingerprint(req.TunnelCertFingerprint)
+	if err != nil {
+		return nil, err
+	}
 	ipv4, ipv6 := reportedIPs(req.IPv4, req.IPv6, remoteIP)
 	cols := map[string]any{
 		"agent_version": req.AgentVersion,
@@ -301,7 +329,29 @@ func (c *Core) AgentHeartbeat(n *types.Node, req *agentapi.HeartbeatRequest, rem
 		"last_seen":     time.Now().Unix(),
 		"state":         types.NodeStateOnline,
 	}
-	ok, err := c.repos.NodeRepo.RecordHeartbeat(n.ID, cols)
+	fpChanged := fp != "" && fp != n.TunnelCertFingerprint
+	if fpChanged {
+		cols["tunnel_cert_fingerprint"] = fp
+	}
+
+	ok := false
+	rev := n.DesiredRevision
+	err = c.repos.Transaction(func(tx *db.Repositories) error {
+		var err error
+		if ok, err = tx.NodeRepo.RecordHeartbeat(n.ID, cols); err != nil || !ok || !fpChanged {
+			return err
+		}
+		// the node row is locked, so its relay cannot change underneath us
+		cur, err := tx.NodeRepo.LockByID(n.ID)
+		if err != nil || cur == nil || cur.RelayID == nil {
+			return err
+		}
+		if rev, err = tx.NodeRepo.IncrementRevision(n.ID); err != nil {
+			return err
+		}
+		_, err = tx.RelayRepo.IncrementRevision(*cur.RelayID)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -316,7 +366,7 @@ func (c *Core) AgentHeartbeat(n *types.Node, req *agentapi.HeartbeatRequest, rem
 	if ipv4 != n.IPv4 || ipv6 != n.IPv6 {
 		c.TriggerDNS()
 	}
-	return &agentapi.HeartbeatResponse{DesiredRevision: n.DesiredRevision}, nil
+	return &agentapi.HeartbeatResponse{DesiredRevision: rev}, nil
 }
 
 // reportedIPs prefers the addresses the agent reports (PUBLIC_IPV4/6) and falls
@@ -362,6 +412,9 @@ func (c *Core) RunBackground(ctx context.Context) {
 		case now := <-t.C:
 			if err := c.MarkOfflineNodes(now); err != nil {
 				logrus.WithError(err).Error("offline detection failed")
+			}
+			if err := c.MarkOfflineRelays(now); err != nil {
+				logrus.WithError(err).Error("relay offline detection failed")
 			}
 		}
 	}

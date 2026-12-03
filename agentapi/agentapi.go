@@ -34,6 +34,18 @@ type HeartbeatRequest struct {
 	IPv6         string             `json:"ipv6,omitempty"`
 	DiskFree     int64              `json:"disk_free"`
 	Containers   []ManagedContainer `json:"containers"`
+
+	// TunnelCertFingerprint is the SHA-256 of the agent's tunnel certificate,
+	// reported once the node is relayed. The manager passes it on to the relay.
+	TunnelCertFingerprint string `json:"tunnel_cert_fingerprint,omitempty"`
+	// Tunnel is the agent's own view of its relay connection. Informational:
+	// the manager shows the relay's view.
+	Tunnel *TunnelInfo `json:"tunnel,omitempty"`
+}
+
+type TunnelInfo struct {
+	Connected bool  `json:"connected"`
+	Since     int64 `json:"since,omitempty"`
 }
 
 type ManagedContainer struct {
@@ -58,8 +70,16 @@ const (
 )
 
 type DesiredState struct {
-	Revision int64           `json:"revision"`
-	Servers  []DesiredServer `json:"servers"`
+	Revision int64 `json:"revision"`
+	// Relay is set when the node is behind a relay whose address and
+	// certificate are known; absent means direct.
+	Relay   *DesiredRelay   `json:"relay,omitempty"`
+	Servers []DesiredServer `json:"servers"`
+}
+
+type DesiredRelay struct {
+	Endpoint        string `json:"endpoint"`         // host:tunnel_port
+	CertFingerprint string `json:"cert_fingerprint"` // the relay's tunnel certificate, pinned by the agent
 }
 
 type DesiredServer struct {

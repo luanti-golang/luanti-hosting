@@ -105,6 +105,12 @@ onUnmounted(() => clearInterval(timer));
 		<div class="alert alert-info" v-if="removing">
 			<i class="fa fa-spinner fa-spin"></i> Removing: waiting for the node to remove the containers.
 		</div>
+		<div class="alert alert-danger" v-if="view.relay_state == 'OFFLINE'">
+			<i class="fa fa-tower-broadcast"></i> The relay {{view.relay_name}} is offline: the server cannot be reached until it is back.
+		</div>
+		<div class="alert alert-danger" v-if="server.relay_state == 'ERROR'">
+			<i class="fa fa-tower-broadcast"></i> The relay cannot forward this server: {{server.relay_message}}
+		</div>
 		<div class="alert alert-danger" v-if="server.state == 'ERROR'">
 			<i class="fa fa-triangle-exclamation"></i> {{server.status_message}}
 		</div>
@@ -145,6 +151,15 @@ onUnmounted(() => clearInterval(timer));
 							</tr>
 							<tr><th>Last report</th><td>{{format_ago(server.status_updated)}}</td></tr>
 							<tr><th>Node</th><td>{{view.node_name}}</td></tr>
+							<tr v-if="view.relay_name">
+								<th>Relay</th>
+								<td>
+									{{view.relay_name}} <span class="text-body-secondary">({{view.relay_state}})</span>
+									<div class="text-body-secondary small">
+										Players connect through the relay on UDP port {{server.relay_port}}.
+									</div>
+								</td>
+							</tr>
 							<tr><th>In-game admin</th><td>{{server.admin}}</td></tr>
 							<tr><th>Created</th><td>{{format_time(server.created)}}</td></tr>
 						</tbody>

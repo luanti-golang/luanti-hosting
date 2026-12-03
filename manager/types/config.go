@@ -43,6 +43,8 @@ type Config struct {
 	ServerDomainSuffix string // e.g. ".luanti.example"
 
 	AgentImage string
+	RelayImage string
+	ACMEEmail  string // default for the generated relay compose file
 
 	// image tags preselected when creating a server
 	DefaultEngineVersion string
@@ -69,6 +71,8 @@ func NewConfig() *Config {
 		ServerDomainSuffix: normalizeSuffix(os.Getenv("SERVER_DOMAIN_SUFFIX")),
 
 		AgentImage: envOr("AGENT_IMAGE", "ghcr.io/luanti-hosting/luanti-hosting-agent:latest"),
+		RelayImage: envOr("RELAY_IMAGE", "ghcr.io/luanti-hosting/luanti-hosting-relay:latest"),
+		ACMEEmail:  os.Getenv("ACME_EMAIL"),
 
 		DefaultEngineVersion: envOr("DEFAULT_ENGINE_VERSION", "latest"),
 		DefaultUIVersion:     envOr("DEFAULT_UI_VERSION", "latest"),

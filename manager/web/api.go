@@ -68,6 +68,7 @@ func (a *Api) Router(static http.Handler) *mux.Router {
 	// agents: bearer token, never cookies (registered before /api so the
 	// catch-all 404 below doesn't shadow it)
 	a.agentRoutes(r)
+	a.relayRoutes(r)
 
 	// public
 	api := r.PathPrefix("/api").Subrouter()
@@ -104,6 +105,15 @@ func (a *Api) Router(static http.Handler) *mux.Router {
 	admin.HandleFunc("/nodes/{id}/rotate-token", a.RotateNodeToken).Methods(http.MethodPost)
 	admin.HandleFunc("/nodes/{id}/disable", a.SetNodeDisabled(true)).Methods(http.MethodPost)
 	admin.HandleFunc("/nodes/{id}/enable", a.SetNodeDisabled(false)).Methods(http.MethodPost)
+	admin.HandleFunc("/nodes/{id}/relay", a.AssignNodeRelay).Methods(http.MethodPost)
+	admin.HandleFunc("/relays", a.GetRelays).Methods(http.MethodGet)
+	admin.HandleFunc("/relays", a.CreateRelay).Methods(http.MethodPost)
+	admin.HandleFunc("/relays/{id}", a.GetRelay).Methods(http.MethodGet)
+	admin.HandleFunc("/relays/{id}", a.UpdateRelay).Methods(http.MethodPost)
+	admin.HandleFunc("/relays/{id}", a.DeleteRelay).Methods(http.MethodDelete)
+	admin.HandleFunc("/relays/{id}/rotate-token", a.RotateRelayToken).Methods(http.MethodPost)
+	admin.HandleFunc("/relays/{id}/disable", a.SetRelayDisabled(true)).Methods(http.MethodPost)
+	admin.HandleFunc("/relays/{id}/enable", a.SetRelayDisabled(false)).Methods(http.MethodPost)
 	admin.HandleFunc("/servers", a.GetAllServers).Methods(http.MethodGet)
 	admin.HandleFunc("/servers/{id}", a.ForgetServer).Methods(http.MethodDelete)
 
@@ -120,9 +130,10 @@ func (a *Api) Router(static http.Handler) *mux.Router {
 
 func (a *Api) Healthz(w http.ResponseWriter, _ *http.Request) {
 	SendJSON(w, map[string]any{
-		"status":           "ok",
-		"version":          a.version,
-		"protocol_version": agentapi.ProtocolVersion,
+		"status":                 "ok",
+		"version":                a.version,
+		"protocol_version":       agentapi.ProtocolVersion,
+		"relay_protocol_version": agentapi.RelayProtocolVersion,
 	})
 }
 

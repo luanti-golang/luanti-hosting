@@ -24,7 +24,7 @@ func nodeFrom(r *http.Request) *types.Node {
 // agentRoutes mounts the agent API. These routes never look at cookies.
 func (a *Api) agentRoutes(r *mux.Router) {
 	ar := r.PathPrefix(agentapi.BasePath).Subrouter()
-	ar.Use(requireProtocol)
+	ar.Use(requireProtocol(agentapi.ProtocolHeader, agentapi.ProtocolVersion))
 	ar.HandleFunc("/register", a.AgentRegister).Methods(http.MethodPost)
 
 	authed := ar.NewRoute().Subrouter()
@@ -38,17 +38,19 @@ func (a *Api) agentRoutes(r *mux.Router) {
 	})
 }
 
-// requireProtocol answers 426 to agents speaking another protocol version.
-func requireProtocol(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		v, err := strconv.Atoi(r.Header.Get(agentapi.ProtocolHeader))
-		if err != nil || v != agentapi.ProtocolVersion {
-			SendError(w, http.StatusUpgradeRequired, fmt.Errorf(
-				"agent protocol %q not supported, manager speaks %d", r.Header.Get(agentapi.ProtocolHeader), agentapi.ProtocolVersion))
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
+// requireProtocol answers 426 to clients speaking another protocol version.
+func requireProtocol(header string, version int) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			v, err := strconv.Atoi(r.Header.Get(header))
+			if err != nil || v != version {
+				SendError(w, http.StatusUpgradeRequired, fmt.Errorf(
+					"protocol %q not supported, manager speaks %d", r.Header.Get(header), version))
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
 }
 
 // requireAgent checks "Authorization: Bearer <agent_id>:<secret>".
@@ -77,7 +79,7 @@ func (a *Api) sendAgentError(w http.ResponseWriter, err error) bool {
 	case errors.Is(err, core.ErrNodeDisabled):
 		SendError(w, http.StatusForbidden, err)
 	default:
-		SendError(w, http.StatusInternalServerError, err)
+		return sendCoreError(w, err)
 	}
 	return true
 }

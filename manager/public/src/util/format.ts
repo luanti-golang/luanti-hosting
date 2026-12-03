@@ -11,3 +11,14 @@ export const format_ago = (ts: number) => {
 	if (s < 86400) { return `${Math.floor(s / 3600)}h ago`; }
 	return `${Math.floor(s / 86400)}d ago`;
 };
+
+// "512 B", "1.5 MB", ...
+export const format_bytes = (n: number) => {
+	const units = ["B", "KB", "MB", "GB", "TB"];
+	let i = 0;
+	while (n >= 1024 && i < units.length - 1) {
+		n /= 1024;
+		i++;
+	}
+	return `${i == 0 ? n : n.toFixed(1)} ${units[i]}`;
+};

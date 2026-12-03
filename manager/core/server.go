@@ -3,8 +3,10 @@ package core
 import (
 	"errors"
 	"fmt"
+	"net"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -184,10 +186,27 @@ func (c *Core) insertOnNode(s *types.Server) (bool, error) {
 			return nil
 		}
 		s.Port = port
+		if n.RelayID != nil {
+			// a relayed server also needs a public port on the relay; the node
+			// row is locked first, then the relay's, as everywhere
+			r, err := tx.RelayRepo.LockByID(*n.RelayID)
+			if err != nil || r == nil {
+				return errOr(err, ErrNotFound)
+			}
+			used, err := tx.ServerRepo.UsedRelayPorts(r.ID)
+			if err != nil {
+				return err
+			}
+			rp := lowestFreePort(used, r.PortRangeStart, r.PortRangeEnd)
+			if rp == 0 {
+				return nil
+			}
+			s.RelayID, s.RelayPort = &r.ID, &rp
+		}
 		if err = tx.ServerRepo.Insert(s); err != nil {
 			return err
 		}
-		if _, err = tx.NodeRepo.IncrementRevision(n.ID); err != nil {
+		if err = bumpNode(tx, n.ID); err != nil {
 			return err
 		}
 		inserted = true
@@ -236,12 +255,23 @@ func (c *Core) NodeChoices() ([]*NodeChoice, error) {
 	}
 	list := []*NodeChoice{}
 	used := map[string]int{}
+	relays := map[string]int{} // relay id -> public ports still free
 	for _, n := range nodes {
 		count, err := c.repos.ServerRepo.CountByNodeID(n.ID)
 		if err != nil {
 			return nil, err
 		}
 		free := min(n.MaxServers-int(count), n.PortRangeEnd-n.PortRangeStart+1-int(count))
+		if n.RelayID != nil {
+			rf, ok := relays[*n.RelayID]
+			if !ok {
+				if rf, err = c.relayFreePorts(*n.RelayID); err != nil {
+					return nil, err
+				}
+				relays[*n.RelayID] = rf
+			}
+			free = min(free, rf)
+		}
 		if free > 0 {
 			list = append(list, &NodeChoice{ID: n.ID, Name: n.Name, Alias: n.Alias, Free: free})
 			used[n.ID] = int(count)
@@ -249,6 +279,16 @@ func (c *Core) NodeChoices() ([]*NodeChoice, error) {
 	}
 	slices.SortStableFunc(list, func(a, b *NodeChoice) int { return used[a.ID] - used[b.ID] })
 	return list, nil
+}
+
+// relayFreePorts is how many public ports a relay has left.
+func (c *Core) relayFreePorts(relayID string) (int, error) {
+	r, err := c.repos.RelayRepo.GetByID(relayID)
+	if err != nil || r == nil {
+		return 0, err
+	}
+	count, err := c.repos.ServerRepo.CountByRelayID(relayID)
+	return relayFree(r, int(count)), err
 }
 
 // GetServerFor returns a server its owner or an admin may see. Others get
@@ -319,7 +359,7 @@ func (c *Core) DeleteServer(s *types.Server, purge bool, actorID string) (*types
 			"purge_data": purge,
 		})
 		if err == nil {
-			_, err = tx.NodeRepo.IncrementRevision(s.NodeID)
+			err = bumpNode(tx, s.NodeID)
 		}
 		return err
 	})
@@ -341,7 +381,7 @@ func (c *Core) ForgetServer(s *types.Server, actorID string) error {
 	err := c.repos.Transaction(func(tx *db.Repositories) error {
 		err := tx.ServerRepo.Delete(s.ID)
 		if err == nil {
-			_, err = tx.NodeRepo.IncrementRevision(s.NodeID)
+			err = bumpNode(tx, s.NodeID)
 		}
 		return err
 	})
@@ -376,26 +416,52 @@ type ServerAddress struct {
 	Port        int    `json:"port"`
 	GameAddress string `json:"game_address"` // host:port for the Luanti client
 	UIURL       string `json:"ui_url"`       // mtui
+	Relayed     bool   `json:"relayed"`
 }
 
 // ServerAddress computes a server's public address. It is the only place that
-// does: the UI just shows it. Without a domain suffix it falls back to the
-// node's IP.
-func (c *Core) ServerAddress(s *types.Server, n *types.Node) *ServerAddress {
+// does: the UI just shows it. Without a domain suffix it falls back to the IP
+// of the node, or of the relay for a relayed server. r is the server's relay
+// and only matters for relayed servers.
+//
+// Direct: {fqdn}:{port} and http://{fqdn}:{port}/. Relayed: {fqdn}:{relay_port}
+// and https://{fqdn}/, which needs a name and HTTP routing on the relay.
+func (c *Core) ServerAddress(s *types.Server, n *types.Node, r *types.Relay) *ServerAddress {
+	if s.RelayID != nil && s.RelayPort != nil {
+		a := &ServerAddress{Port: *s.RelayPort, Relayed: true}
+		a.Host = c.ServerFQDN(s)
+		if a.Host == "" && r != nil {
+			a.Host = ipHost(r.PublicIPv4, r.PublicIPv6)
+		}
+		if a.Host == "" {
+			return a
+		}
+		a.GameAddress = fmt.Sprintf("%s:%d", a.Host, a.Port)
+		if r != nil && r.HTTPEnabled && c.ServerFQDN(s) != "" {
+			a.UIURL = "https://" + a.Host + "/"
+		}
+		return a
+	}
 	host := c.ServerFQDN(s)
 	if host == "" && n != nil {
-		switch {
-		case n.IPv4 != "":
-			host = n.IPv4
-		case n.IPv6 != "":
-			host = "[" + n.IPv6 + "]"
-		}
+		host = ipHost(n.IPv4, n.IPv6)
 	}
 	if host == "" {
 		return &ServerAddress{Port: s.Port}
 	}
 	hostPort := fmt.Sprintf("%s:%d", host, s.Port)
 	return &ServerAddress{Host: host, Port: s.Port, GameAddress: hostPort, UIURL: "http://" + hostPort + "/"}
+}
+
+// ipHost picks an address to use as a host: IPv4, else IPv6 in brackets.
+func ipHost(ipv4, ipv6 string) string {
+	switch {
+	case ipv4 != "":
+		return ipv4
+	case ipv6 != "":
+		return "[" + ipv6 + "]"
+	}
+	return ""
 }
 
 // DesiredState assembles what the node's agent should run.
@@ -415,6 +481,21 @@ func (c *Core) DesiredState(nodeID string) (*agentapi.DesiredState, error) {
 		return nil, err
 	}
 	ds := &agentapi.DesiredState{Revision: n.DesiredRevision, Servers: []agentapi.DesiredServer{}}
+	if n.RelayID != nil {
+		r, err := c.repos.RelayRepo.GetByID(*n.RelayID)
+		if err != nil {
+			return nil, err
+		}
+		// until the relay has registered, its address and certificate are unknown
+		if r != nil && r.TunnelCertFingerprint != "" {
+			if host := c.relayEndpointHost(r); host != "" {
+				ds.Relay = &agentapi.DesiredRelay{
+					Endpoint:        net.JoinHostPort(host, strconv.Itoa(r.TunnelPort)),
+					CertFingerprint: r.TunnelCertFingerprint,
+				}
+			}
+		}
+	}
 	for _, s := range servers {
 		presence := agentapi.ServerPresent
 		if s.State == types.ServerStateRemoving || s.State == types.ServerStateRemoved {

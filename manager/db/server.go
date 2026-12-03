@@ -58,6 +58,22 @@ func (r *ServerRepository) UsedPorts(nodeID string) ([]int, error) {
 	return ports, err
 }
 
+func (r *ServerRepository) GetByRelayID(relayID string) ([]*types.Server, error) {
+	return FindMulti[types.Server](r.g.Where("relay_id = ?", relayID).Order("created"))
+}
+
+func (r *ServerRepository) CountByRelayID(relayID string) (int64, error) {
+	var c int64
+	return c, r.g.Model(&types.Server{}).Where("relay_id = ?", relayID).Count(&c).Error
+}
+
+// UsedRelayPorts returns the relay ports taken on a relay, in ascending order.
+func (r *ServerRepository) UsedRelayPorts(relayID string) ([]int, error) {
+	ports := make([]int, 0)
+	err := r.g.Model(&types.Server{}).Where("relay_id = ?", relayID).Order("relay_port").Pluck("relay_port", &ports).Error
+	return ports, err
+}
+
 // UpdateColumns writes only the given columns, so status reports and user
 // edits don't overwrite each other's fields.
 func (r *ServerRepository) UpdateColumns(id string, cols map[string]any) error {

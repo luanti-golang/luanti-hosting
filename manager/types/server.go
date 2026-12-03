@@ -36,6 +36,13 @@ type Server struct {
 	UIState        string `json:"ui_state" gorm:"column:ui_state"`
 	UIImage        string `json:"ui_image" gorm:"column:ui_image"`
 	StatusUpdated  int64  `json:"status_updated" gorm:"column:status_updated"`
+
+	// RelayID and RelayPort are set for servers on a relayed node: RelayID
+	// copies the node's relay, RelayPort is the public UDP port on the relay.
+	RelayID      *string `json:"relay_id" gorm:"column:relay_id"`
+	RelayPort    *int    `json:"relay_port" gorm:"column:relay_port"`
+	RelayState   string  `json:"relay_state" gorm:"column:relay_state"` // route status the relay last reported
+	RelayMessage string  `json:"relay_message" gorm:"column:relay_message"`
 }
 
 func (*Server) TableName() string {

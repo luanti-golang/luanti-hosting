@@ -13,11 +13,15 @@ type ServerView struct {
 	Server   *types.Server       `json:"server"`
 	Address  *core.ServerAddress `json:"address"`
 	NodeName string              `json:"node_name"`
+	// set for servers on a relayed node, so the UI can say "relay offline"
+	RelayName  string           `json:"relay_name,omitempty"`
+	RelayState types.RelayState `json:"relay_state,omitempty"`
 }
 
 // views adds addresses and node names, loading each node once.
 func (a *Api) views(servers []*types.Server) ([]*ServerView, error) {
 	nodes := map[string]*types.Node{}
+	relays := map[string]*types.Relay{}
 	list := make([]*ServerView, 0, len(servers))
 	for _, s := range servers {
 		n, ok := nodes[s.NodeID]
@@ -28,9 +32,23 @@ func (a *Api) views(servers []*types.Server) ([]*ServerView, error) {
 			}
 			nodes[s.NodeID] = n
 		}
-		v := &ServerView{Server: s, Address: a.core.ServerAddress(s, n)}
+		var relay *types.Relay
+		if s.RelayID != nil {
+			var ok bool
+			if relay, ok = relays[*s.RelayID]; !ok {
+				var err error
+				if relay, err = a.repos.RelayRepo.GetByID(*s.RelayID); err != nil {
+					return nil, err
+				}
+				relays[*s.RelayID] = relay
+			}
+		}
+		v := &ServerView{Server: s, Address: a.core.ServerAddress(s, n, relay)}
 		if n != nil {
 			v.NodeName = n.Name
+		}
+		if relay != nil {
+			v.RelayName, v.RelayState = relay.Name, relay.State
 		}
 		list = append(list, v)
 	}

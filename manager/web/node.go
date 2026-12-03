@@ -11,6 +11,7 @@ import (
 
 type NodeDetail struct {
 	Node    *types.Node     `json:"node"`
+	Relay   *types.Relay    `json:"relay"` // nil: direct
 	Servers []*types.Server `json:"servers"`
 }
 
@@ -31,7 +32,7 @@ func sendCoreError(w http.ResponseWriter, err error) bool {
 		SendError(w, http.StatusBadRequest, err)
 	case errors.Is(err, core.ErrNotFound):
 		SendError(w, http.StatusNotFound, err)
-	case errors.Is(err, core.ErrNodeHasServers), errors.Is(err, core.ErrNoCapacity), errors.Is(err, core.ErrServerRemoving):
+	case errors.Is(err, core.ErrNodeHasServers), errors.Is(err, core.ErrRelayHasNodes), errors.Is(err, core.ErrNoCapacity), errors.Is(err, core.ErrServerRemoving):
 		SendError(w, http.StatusConflict, err)
 	default:
 		SendError(w, http.StatusInternalServerError, err)
@@ -53,8 +54,14 @@ func (a *Api) GetNode(w http.ResponseWriter, r *http.Request) {
 	if sendCoreError(w, err) {
 		return
 	}
+	var relay *types.Relay
+	if n.RelayID != nil {
+		if relay, err = a.repos.RelayRepo.GetByID(*n.RelayID); sendCoreError(w, err) {
+			return
+		}
+	}
 	servers, err := a.repos.ServerRepo.GetByNodeID(id)
-	Send(w, &NodeDetail{Node: n, Servers: servers}, err)
+	Send(w, &NodeDetail{Node: n, Relay: relay, Servers: servers}, err)
 }
 
 func (a *Api) CreateNode(w http.ResponseWriter, r *http.Request) {

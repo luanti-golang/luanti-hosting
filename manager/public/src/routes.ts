@@ -8,6 +8,9 @@ import Users from "./components/pages/Users.vue";
 import Nodes from "./components/pages/Nodes.vue";
 import NodeCreate from "./components/pages/NodeCreate.vue";
 import NodeDetail from "./components/pages/NodeDetail.vue";
+import Relays from "./components/pages/Relays.vue";
+import RelayCreate from "./components/pages/RelayCreate.vue";
+import RelayDetail from "./components/pages/RelayDetail.vue";
 import Servers from "./components/pages/Servers.vue";
 import ServerCreate from "./components/pages/ServerCreate.vue";
 import ServerDetail from "./components/pages/ServerDetail.vue";
@@ -68,6 +71,15 @@ const routes: RouteRecordRaw[] = [{
 }, {
 	path: "/admin/nodes/:id", name: "admin-node", component: NodeDetail, props: true,
 	meta: { requiredRole: "ADMIN", title: "Node", parent: "admin-nodes" }
+}, {
+	path: "/admin/relays", name: "admin-relays", component: Relays,
+	meta: { requiredRole: "ADMIN", title: "Relays", parent: "admin" }
+}, {
+	path: "/admin/relays/create", name: "admin-relay-create", component: RelayCreate,
+	meta: { requiredRole: "ADMIN", title: "Create", parent: "admin-relays" }
+}, {
+	path: "/admin/relays/:id", name: "admin-relay", component: RelayDetail, props: true,
+	meta: { requiredRole: "ADMIN", title: "Relay", parent: "admin-relays" }
 }];
 
 export default routes;

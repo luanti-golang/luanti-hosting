@@ -214,3 +214,68 @@ func TestAuditLogRepository(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, byUser, 1)
 }
+
+func TestRelayRepository(t *testing.T) {
+	repos := testutil.SetupRepos(t)
+	u := createUser(t, repos, "alice")
+
+	newRelay := func(name string) *types.Relay {
+		r := &types.Relay{Name: name, State: types.RelayStateCreated, TunnelPort: 7400,
+			PortRangeStart: 40000, PortRangeEnd: 40009, DesiredRevision: 1}
+		require.NoError(t, repos.RelayRepo.Insert(r))
+		return r
+	}
+	r := newRelay("relay1")
+	assert.NotEmpty(t, r.ID)
+	assert.Error(t, repos.RelayRepo.Insert(&types.Relay{Name: "relay1", TunnelPort: 7400, PortRangeStart: 40000, PortRangeEnd: 40009}), "unique name")
+	assert.Error(t, repos.RelayRepo.Insert(&types.Relay{Name: "bad", TunnelPort: 0, PortRangeStart: 40000, PortRangeEnd: 40009}), "tunnel port")
+	assert.Error(t, repos.RelayRepo.Insert(&types.Relay{Name: "bad", TunnelPort: 7400, PortRangeStart: 40010, PortRangeEnd: 40000}), "port range")
+
+	rev, err := repos.RelayRepo.IncrementRevision(r.ID)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), rev)
+
+	// servers: a relay port needs a relay and is unique per relay
+	n := createNode(t, repos, "node1")
+	other := createNode(t, repos, "node2")
+	srv := func(dnsName string, node *types.Node, port int, relayID *string, relayPort *int) error {
+		return repos.ServerRepo.Insert(&types.Server{UserID: u.ID, NodeID: node.ID, Name: dnsName, DNSName: dnsName, Port: port,
+			EngineVersion: "x", UIVersion: "x", JWTKey: "x", MtuiModKey: "x", RelayID: relayID, RelayPort: relayPort})
+	}
+	p0, p1 := 40000, 40001
+	require.NoError(t, srv("a", n, 30000, &r.ID, &p0))
+	require.NoError(t, srv("b", n, 30001, &r.ID, &p1))
+	assert.Error(t, srv("c", other, 30000, &r.ID, &p0), "relay port taken")
+	assert.Error(t, srv("d", other, 30000, &r.ID, nil), "relay id without a port")
+	assert.Error(t, srv("e", other, 30000, nil, &p0), "relay port without a relay")
+	r2 := newRelay("relay2")
+	require.NoError(t, srv("f", other, 30000, &r2.ID, &p0), "the same port on another relay")
+
+	ports, err := repos.ServerRepo.UsedRelayPorts(r.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []int{40000, 40001}, ports)
+	count, err := repos.ServerRepo.CountByRelayID(r.ID)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), count)
+
+	// nodes behind a relay
+	require.NoError(t, repos.NodeRepo.UpdateColumns(n.ID, map[string]any{"relay_id": r.ID}))
+	nodes, err := repos.NodeRepo.GetByRelayID(r.ID)
+	require.NoError(t, err)
+	require.Len(t, nodes, 1)
+	require.NoError(t, repos.NodeRepo.IncrementRevisionByRelay(r.ID))
+	got, err := repos.NodeRepo.GetByID(n.ID)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), got.DesiredRevision)
+	assert.Equal(t, &r.ID, got.RelayID)
+
+	// a relay in use cannot be deleted
+	assert.Error(t, repos.RelayRepo.Delete(r.ID))
+
+	// offline detection
+	require.NoError(t, repos.RelayRepo.UpdateColumns(r2.ID, map[string]any{"state": types.RelayStateOnline, "last_seen": 100}))
+	offline, err := repos.RelayRepo.MarkOffline(200)
+	require.NoError(t, err)
+	require.Len(t, offline, 1)
+	assert.Equal(t, r2.ID, offline[0].ID)
+}

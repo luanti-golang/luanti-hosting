@@ -99,6 +99,11 @@ async function logout() {
 								</router-link>
 							</li>
 							<li>
+								<router-link to="/admin/relays" class="dropdown-item" active-class="active">
+									<i class="fa fa-tower-broadcast fa-fw"></i> Relays
+								</router-link>
+							</li>
+							<li>
 								<router-link to="/admin/servers" class="dropdown-item" active-class="active">
 									<i class="fa fa-list fa-fw"></i> All servers
 								</router-link>

@@ -6,6 +6,7 @@ type Repositories struct {
 	UserRepo     *UserRepository
 	NodeRepo     *NodeRepository
 	ServerRepo   *ServerRepository
+	RelayRepo    *RelayRepository
 	AuditLogRepo *AuditLogRepository
 	g            *gorm.DB
 }
@@ -15,6 +16,7 @@ func NewRepositories(g *gorm.DB) *Repositories {
 		UserRepo:     &UserRepository{g: g},
 		NodeRepo:     &NodeRepository{g: g},
 		ServerRepo:   &ServerRepository{g: g},
+		RelayRepo:    &RelayRepository{g: g},
 		AuditLogRepo: &AuditLogRepository{g: g},
 		g:            g,
 	}

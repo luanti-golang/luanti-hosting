@@ -8,4 +8,6 @@ export const update_node = (id: string, n: NodeSettings) => post_json<Node>(`api
 export const rotate_node_token = (id: string) => post_json<NodeInstall>(`api/admin/nodes/${id}/rotate-token`);
 export const disable_node = (id: string) => post_json<Node>(`api/admin/nodes/${id}/disable`);
 export const enable_node = (id: string) => post_json<Node>(`api/admin/nodes/${id}/enable`);
+// an empty relay id puts the node back to direct access
+export const assign_node_relay = (id: string, relay_id: string) => post_json<Node>(`api/admin/nodes/${id}/relay`, { relay_id });
 export const delete_node = (id: string) => fetch_json<void>(`api/admin/nodes/${id}`, { method: "DELETE" });

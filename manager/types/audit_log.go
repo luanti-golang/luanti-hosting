@@ -11,6 +11,13 @@ const (
 	AuditLogNodeTokenRotated   AuditLogType = "node_token_rotated"
 	AuditLogNodeStateChanged   AuditLogType = "node_state_changed"
 	AuditLogNodeRemoved        AuditLogType = "node_removed"
+	AuditLogNodeRelayChanged   AuditLogType = "node_relay_changed"
+	AuditLogRelayCreated       AuditLogType = "relay_created"
+	AuditLogRelayRegistered    AuditLogType = "relay_registered"
+	AuditLogRelayTokenRotated  AuditLogType = "relay_token_rotated"
+	AuditLogRelayStateChanged  AuditLogType = "relay_state_changed"
+	AuditLogRelayUpdated       AuditLogType = "relay_updated"
+	AuditLogRelayRemoved       AuditLogType = "relay_removed"
 	AuditLogServerCreated      AuditLogType = "server_created"
 	AuditLogServerUpdated      AuditLogType = "server_updated"
 	AuditLogServerStateChanged AuditLogType = "server_state_changed"
@@ -23,6 +30,7 @@ type AuditLog struct {
 	UserID    *string      `json:"user_id" gorm:"column:user_id"`
 	NodeID    *string      `json:"node_id" gorm:"column:node_id"`
 	ServerID  *string      `json:"server_id" gorm:"column:server_id"`
+	RelayID   *string      `json:"relay_id" gorm:"column:relay_id"`
 	Message   string       `json:"message" gorm:"column:message"`
 	Timestamp int64        `json:"timestamp" gorm:"column:timestamp"`
 }
@@ -38,5 +46,6 @@ type AuditLogSearch struct {
 	UserID        *string       `json:"user_id"`
 	NodeID        *string       `json:"node_id"`
 	ServerID      *string       `json:"server_id"`
+	RelayID       *string       `json:"relay_id"`
 	Limit         int           `json:"limit"`
 }

@@ -285,7 +285,7 @@ Patterns carried over from mt-hosting-manager:
 7. [x] **Agent reconcile:** create and remove the engine and mtui containers, the world and games dirs and minetest.conf (including the mtui mod settings), holding the engine back until a game is installed, engine upgrades, status reporting. → *MVP goal 3*
 
 **After the MVP: relays**
-8. [ ] **Manager:** relay table and migration, admin-only relay CRUD and registration (`/api/admin/relays`), relay API, relay port allocation, node assignment, the generated compose file, DNS for relayed servers, admin UI pages.
+8. [x] **Manager:** relay table and migration, admin-only relay CRUD and registration (`/api/admin/relays`), relay API, relay port allocation, node assignment, the generated compose file, DNS for relayed servers, admin UI pages.
 9. [ ] **Relay v1:** register, heartbeat, tunnel certificate, TLS tunnel server, UDP channel with MAC, UDP listeners and sessions, plain HTTP reverse proxy over the tunnel, Traefik HTTP-provider endpoint, status reporting.
 10. [ ] **Agent relayed mode:** tunnel certificate, mutual-TLS tunnel client (HTTP streams and UDP sessions), reconnect with backoff, `host-gateway` in the install command.
 

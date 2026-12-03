@@ -47,6 +47,10 @@ func (r *NodeRepository) GetAll() ([]*types.Node, error) {
 	return FindMulti[types.Node](r.g.Order("name"))
 }
 
+func (r *NodeRepository) GetByRelayID(relayID string) ([]*types.Node, error) {
+	return FindMulti[types.Node](r.g.Where("relay_id = ?", relayID).Order("name"))
+}
+
 func (r *NodeRepository) GetByState(state types.NodeState) ([]*types.Node, error) {
 	return FindMulti[types.Node](r.g.Where("state = ?", state).Order("name"))
 }
@@ -58,6 +62,11 @@ func (r *NodeRepository) IncrementRevision(id string) (int64, error) {
 	err := r.g.Raw("update node set desired_revision = desired_revision + 1 where id = ? returning desired_revision", id).
 		Scan(&rev).Error
 	return rev, err
+}
+
+// IncrementRevisionByRelay bumps the desired_revision of every node behind a relay.
+func (r *NodeRepository) IncrementRevisionByRelay(relayID string) error {
+	return r.g.Exec("update node set desired_revision = desired_revision + 1 where relay_id = ?", relayID).Error
 }
 
 // MarkOffline sets every ONLINE node whose last heartbeat is older than `before` to OFFLINE

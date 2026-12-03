@@ -219,14 +219,14 @@ func TestServerAddress(t *testing.T) {
 	n := &types.Node{IPv4: "203.0.113.1", IPv6: "2001:db8::1"}
 
 	c := core.New(nil, &types.Config{ServerDomainSuffix: ".luanti.example"})
-	a := c.ServerAddress(s, n)
+	a := c.ServerAddress(s, n, nil)
 	assert.Equal(t, "world.luanti.example:30001", a.GameAddress)
 	assert.Equal(t, "http://world.luanti.example:30001/", a.UIURL)
 
 	c = core.New(nil, &types.Config{})
-	assert.Equal(t, "203.0.113.1:30001", c.ServerAddress(s, n).GameAddress)
-	assert.Equal(t, "http://[2001:db8::1]:30001/", c.ServerAddress(s, &types.Node{IPv6: "2001:db8::1"}).UIURL)
-	assert.Empty(t, c.ServerAddress(s, &types.Node{}).GameAddress, "address unknown until the agent registers")
+	assert.Equal(t, "203.0.113.1:30001", c.ServerAddress(s, n, nil).GameAddress)
+	assert.Equal(t, "http://[2001:db8::1]:30001/", c.ServerAddress(s, &types.Node{IPv6: "2001:db8::1"}, nil).UIURL)
+	assert.Empty(t, c.ServerAddress(s, &types.Node{}, nil).GameAddress, "address unknown until the agent registers")
 }
 
 func TestReconcileDNS(t *testing.T) {

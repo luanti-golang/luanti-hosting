@@ -37,6 +37,10 @@ func (r *AuditLogRepository) Search(s *types.AuditLogSearch) ([]*types.AuditLog,
 		q = q.Where("server_id = ?", *s.ServerID)
 	}
 
+	if s.RelayID != nil {
+		q = q.Where("relay_id = ?", *s.RelayID)
+	}
+
 	limit := s.Limit
 	if limit <= 0 || limit > 1000 {
 		limit = 1000

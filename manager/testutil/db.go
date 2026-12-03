@@ -24,7 +24,7 @@ func SetupRepos(t *testing.T) *db.Repositories {
 	t.Cleanup(func() { sqlDB.Close() })
 
 	require.NoError(t, db.Migrate(sqlDB))
-	require.NoError(t, g.Exec(`truncate audit_log, server, node, public.user cascade`).Error)
+	require.NoError(t, g.Exec(`truncate audit_log, server, node, relay, public.user cascade`).Error)
 
 	return db.NewRepositories(g)
 }

@@ -1,0 +1,728 @@
+package core
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/luanti-hosting/luanti-hosting/agentapi"
+	"github.com/luanti-hosting/luanti-hosting/manager/db"
+	"github.com/luanti-hosting/luanti-hosting/manager/types"
+	"github.com/sirupsen/logrus"
+)
+
+const RelayOfflineAfter = 60 * time.Second
+
+// TraefikImage is the Traefik version in the generated relay compose file.
+const TraefikImage = "traefik:v3"
+
+var (
+	ErrRelayUnauthorized = errors.New("invalid relay credentials")
+	ErrRelayDisabled     = errors.New("relay is disabled")
+	ErrRelayHasNodes     = errors.New("relay still has nodes")
+)
+
+type RelaySettings struct {
+	Name           string `json:"name"`
+	Alias          string `json:"alias"`
+	PortRangeStart int    `json:"port_range_start"` // public UDP ports for relayed servers
+	PortRangeEnd   int    `json:"port_range_end"`
+	TunnelPort     int    `json:"tunnel_port"` // TCP and UDP port agents connect to
+	HTTPEnabled    bool   `json:"http_enabled"`
+	// ACMEEmail only goes into the generated compose file and is not stored;
+	// empty uses ACME_EMAIL.
+	ACMEEmail string `json:"acme_email"`
+}
+
+var emailLike = regexp.MustCompile(`^[^\s@"']+@[^\s@"']+$`)
+
+func (c *Core) validateRelaySettings(s *RelaySettings) error {
+	if !ValidateDNSLabel(s.Name) {
+		return invalid("name must be a DNS label: a-z, 0-9 and '-', 1-63 characters")
+	}
+	if len(s.Alias) > 256 {
+		return invalid("alias is too long")
+	}
+	if s.PortRangeStart < 1024 || s.PortRangeEnd > 65535 || s.PortRangeStart > s.PortRangeEnd {
+		return invalid("port range must be within 1024-65535 and start <= end")
+	}
+	if s.TunnelPort < 1024 || s.TunnelPort > 65535 {
+		return invalid("tunnel port must be within 1024-65535")
+	}
+	if s.TunnelPort >= s.PortRangeStart && s.TunnelPort <= s.PortRangeEnd {
+		return invalid("tunnel port must lie outside the public port range")
+	}
+	if s.ACMEEmail != "" && !emailLike.MatchString(s.ACMEEmail) {
+		return invalid("acme email is not a valid address")
+	}
+	return nil
+}
+
+// acmeEmail picks the email for the compose file and checks that HTTP routing
+// has one: Traefik cannot get certificates without it.
+func (c *Core) acmeEmail(s *RelaySettings, httpEnabled bool) (string, error) {
+	email := s.ACMEEmail
+	if email == "" {
+		email = c.cfg.ACMEEmail
+	}
+	if httpEnabled && email == "" {
+		return "", invalid("an acme email is required when HTTP is enabled (or set ACME_EMAIL on the manager)")
+	}
+	return email, nil
+}
+
+// CreateRelay creates a relay in state CREATED and returns its one-time
+// registration token in plain text. Only the hash is stored.
+func (c *Core) CreateRelay(s *RelaySettings, adminID string) (*types.Relay, string, error) {
+	if err := c.validateRelaySettings(s); err != nil {
+		return nil, "", err
+	}
+	if _, err := c.acmeEmail(s, s.HTTPEnabled); err != nil {
+		return nil, "", err
+	}
+	existing, err := c.repos.RelayRepo.GetByName(s.Name)
+	if err != nil {
+		return nil, "", err
+	}
+	if existing != nil {
+		return nil, "", invalid("a relay named %q exists already", s.Name)
+	}
+
+	token := newToken()
+	r := &types.Relay{
+		Name:                  s.Name,
+		Alias:                 s.Alias,
+		State:                 types.RelayStateCreated,
+		RegistrationTokenHash: hashToken(token),
+		RegistrationExpires:   time.Now().Add(RegistrationTokenTTL).Unix(),
+		TunnelPort:            s.TunnelPort,
+		PortRangeStart:        s.PortRangeStart,
+		PortRangeEnd:          s.PortRangeEnd,
+		HTTPEnabled:           s.HTTPEnabled,
+		DesiredRevision:       1,
+	}
+	if err = c.repos.RelayRepo.Insert(r); err != nil {
+		if isUniqueViolation(err, "relay_name") {
+			return nil, "", invalid("a relay named %q exists already", s.Name)
+		}
+		return nil, "", err
+	}
+	c.AddAuditLog(&types.AuditLog{Type: types.AuditLogRelayCreated, UserID: &adminID, RelayID: &r.ID, Message: r.Name})
+	return r, token, nil
+}
+
+// UpdateRelay changes a relay's settings. The name is fixed after creation,
+// because DNS records and agents refer to it. The port range must still cover
+// every relay port in use. The relay and the agents behind it fetch the new
+// state on their next poll.
+func (c *Core) UpdateRelay(id string, s *RelaySettings, adminID string) (*types.Relay, error) {
+	r, err := c.repos.RelayRepo.GetByID(id)
+	if err != nil {
+		return nil, err
+	}
+	if r == nil {
+		return nil, ErrNotFound
+	}
+	s.Name = r.Name
+	if err = c.validateRelaySettings(s); err != nil {
+		return nil, err
+	}
+
+	err = c.repos.Transaction(func(tx *db.Repositories) error {
+		// the lock keeps relay ports from being allocated outside the new range meanwhile
+		if r, err = tx.RelayRepo.LockByID(id); err != nil || r == nil {
+			return errOr(err, ErrNotFound)
+		}
+		ports, err := tx.ServerRepo.UsedRelayPorts(id)
+		if err != nil {
+			return err
+		}
+		for _, p := range ports {
+			if p < s.PortRangeStart || p > s.PortRangeEnd {
+				return invalid("relay port %d is in use and must stay inside the range", p)
+			}
+		}
+		cols := map[string]any{
+			"alias":            s.Alias,
+			"port_range_start": s.PortRangeStart,
+			"port_range_end":   s.PortRangeEnd,
+			"tunnel_port":      s.TunnelPort,
+			"http_enabled":     s.HTTPEnabled,
+		}
+		if err = tx.RelayRepo.UpdateColumns(id, cols); err != nil {
+			return err
+		}
+		// the tunnel port is part of the agents' desired state, the rest of the relay's
+		return bumpRelayAndNodes(tx, id)
+	})
+	if err != nil {
+		return nil, err
+	}
+	c.AddAuditLog(&types.AuditLog{Type: types.AuditLogRelayUpdated, UserID: &adminID, RelayID: &id, Message: s.Name})
+	return c.repos.RelayRepo.GetByID(id)
+}
+
+func errOr(err, def error) error {
+	if err != nil {
+		return err
+	}
+	return def
+}
+
+// bumpRelayAndNodes announces a change to a relay's desired state, and to the
+// state of every agent behind it, in the caller's transaction.
+func bumpRelayAndNodes(tx *db.Repositories, relayID string) error {
+	if _, err := tx.RelayRepo.IncrementRevision(relayID); err != nil {
+		return err
+	}
+	return tx.NodeRepo.IncrementRevisionByRelay(relayID)
+}
+
+// bumpNode announces a change to a node's servers: the node's desired state
+// and, when the node is relayed, the relay's. It locks the node row, so the
+// answer to "is it relayed" cannot change underneath it.
+func bumpNode(tx *db.Repositories, nodeID string) error {
+	n, err := tx.NodeRepo.LockByID(nodeID)
+	if err != nil || n == nil {
+		return err
+	}
+	if _, err = tx.NodeRepo.IncrementRevision(nodeID); err != nil {
+		return err
+	}
+	if n.RelayID != nil {
+		_, err = tx.RelayRepo.IncrementRevision(*n.RelayID)
+	}
+	return err
+}
+
+// RotateRelayToken invalidates the relay's secret and any open registration
+// token, and returns a new registration token. The relay is CREATED again
+// until it registers with the new token. acmeEmail is for the compose file the
+// caller builds from the token; it is checked first, so that a rotation never
+// leaves a token nobody can turn into a compose file.
+func (c *Core) RotateRelayToken(id, acmeEmail, adminID string) (*types.Relay, string, error) {
+	r, err := c.repos.RelayRepo.GetByID(id)
+	if err != nil {
+		return nil, "", err
+	}
+	if r == nil {
+		return nil, "", ErrNotFound
+	}
+	if _, err = c.acmeEmail(&RelaySettings{ACMEEmail: acmeEmail}, r.HTTPEnabled); err != nil {
+		return nil, "", err
+	}
+	token := newToken()
+	cols := map[string]any{
+		"token_hash":              "",
+		"registration_token_hash": hashToken(token),
+		"registration_expires":    time.Now().Add(RegistrationTokenTTL).Unix(),
+	}
+	if r.State != types.RelayStateDisabled {
+		cols["state"] = types.RelayStateCreated
+	}
+	if err = c.repos.RelayRepo.UpdateColumns(id, cols); err != nil {
+		return nil, "", err
+	}
+	c.AddAuditLog(&types.AuditLog{Type: types.AuditLogRelayTokenRotated, UserID: &adminID, RelayID: &id})
+	r, err = c.repos.RelayRepo.GetByID(id)
+	return r, token, err
+}
+
+// SetRelayDisabled disables a relay (it is rejected from then on) or enables
+// it again. An enabled relay is OFFLINE until its next heartbeat, or CREATED
+// if it never registered. Disabling changes no desired state: nothing fails
+// over automatically.
+func (c *Core) SetRelayDisabled(id string, disabled bool, adminID string) (*types.Relay, error) {
+	r, err := c.repos.RelayRepo.GetByID(id)
+	if err != nil {
+		return nil, err
+	}
+	if r == nil {
+		return nil, ErrNotFound
+	}
+	state := types.RelayStateDisabled
+	if !disabled {
+		state = types.RelayStateOffline
+		if r.TokenHash == "" {
+			state = types.RelayStateCreated
+		}
+	}
+	if state == r.State {
+		return r, nil
+	}
+	if err = c.repos.RelayRepo.UpdateColumns(id, map[string]any{"state": state}); err != nil {
+		return nil, err
+	}
+	c.AddAuditLog(&types.AuditLog{Type: types.AuditLogRelayStateChanged, UserID: &adminID, RelayID: &id,
+		Message: fmt.Sprintf("%s -> %s", r.State, state)})
+	r.State = state
+	return r, nil
+}
+
+// DeleteRelay removes a relay that no node is assigned to.
+func (c *Core) DeleteRelay(id, adminID string) error {
+	err := c.repos.Transaction(func(tx *db.Repositories) error {
+		r, err := tx.RelayRepo.LockByID(id)
+		if err != nil || r == nil {
+			return errOr(err, ErrNotFound)
+		}
+		nodes, err := tx.NodeRepo.GetByRelayID(id)
+		if err != nil {
+			return err
+		}
+		if len(nodes) > 0 {
+			return ErrRelayHasNodes
+		}
+		return tx.RelayRepo.Delete(id)
+	})
+	if err != nil {
+		return err
+	}
+	c.AddAuditLog(&types.AuditLog{Type: types.AuditLogRelayRemoved, UserID: &adminID, RelayID: &id})
+	c.TriggerDNS()
+	return nil
+}
+
+// RelayCompose is the docker-compose.yml an admin runs on the relay host: the
+// relay and, with HTTP routing, Traefik in front of it. acmeEmail is the
+// address for Traefik's certificates; the registration token is the one-time
+// token from CreateRelay or RotateRelayToken.
+func (c *Core) RelayCompose(r *types.Relay, registrationToken, acmeEmail string) (string, error) {
+	if r.HTTPEnabled && acmeEmail == "" {
+		acmeEmail = c.cfg.ACMEEmail
+	}
+	if r.HTTPEnabled && acmeEmail == "" {
+		return "", invalid("an acme email is required when HTTP is enabled (or set ACME_EMAIL on the manager)")
+	}
+	q := yamlString
+	var b strings.Builder
+	fmt.Fprintf(&b, "services:\n")
+	fmt.Fprintf(&b, "  relay:\n")
+	fmt.Fprintf(&b, "    image: %s\n", q(c.cfg.RelayImage))
+	fmt.Fprintf(&b, "    network_mode: host\n")
+	fmt.Fprintf(&b, "    restart: unless-stopped\n")
+	fmt.Fprintf(&b, "    volumes: [\"/data/relay:/data/relay\"]\n")
+	fmt.Fprintf(&b, "    environment:\n")
+	fmt.Fprintf(&b, "      MANAGER_URL: %s\n", q(c.cfg.BaseURL))
+	fmt.Fprintf(&b, "      RELAY_ID: %s\n", q(r.ID))
+	fmt.Fprintf(&b, "      RELAY_TOKEN: %s\n", q(registrationToken))
+	fmt.Fprintf(&b, "      TUNNEL_PORT: %s\n", q(strconv.Itoa(r.TunnelPort)))
+	if !r.HTTPEnabled {
+		return b.String(), nil
+	}
+	fmt.Fprintf(&b, "  traefik:\n")
+	fmt.Fprintf(&b, "    image: %s\n", q(TraefikImage))
+	fmt.Fprintf(&b, "    network_mode: host\n")
+	fmt.Fprintf(&b, "    restart: unless-stopped\n")
+	fmt.Fprintf(&b, "    volumes: [\"/data/relay/acme:/acme\"]\n")
+	fmt.Fprintf(&b, "    command:\n")
+	for _, arg := range []string{
+		"--entrypoints.web.address=:80",
+		"--entrypoints.web.http.redirections.entrypoint.to=websecure",
+		"--entrypoints.websecure.address=:443",
+		"--certificatesresolvers.le.acme.email=" + acmeEmail,
+		"--certificatesresolvers.le.acme.storage=/acme/acme.json",
+		"--certificatesresolvers.le.acme.httpchallenge.entrypoint=web",
+		"--providers.http.endpoint=http://127.0.0.1:7481/traefik/config",
+		"--providers.http.pollinterval=5s",
+	} {
+		fmt.Fprintf(&b, "      - %s\n", q(arg))
+	}
+	return b.String(), nil
+}
+
+// yamlString quotes a value as a YAML scalar. JSON strings are valid YAML.
+func yamlString(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
+}
+
+// normalizeFingerprint lowercases a SHA-256 fingerprint, accepting colons. An
+// empty one stays empty (not reported yet); anything else must be 64 hex chars.
+func normalizeFingerprint(fp string) (string, error) {
+	fp = strings.ToLower(strings.ReplaceAll(strings.TrimSpace(fp), ":", ""))
+	if fp != "" && !fingerprintRegex.MatchString(fp) {
+		return "", invalid("tunnel certificate fingerprint must be a SHA-256 in hex")
+	}
+	return fp, nil
+}
+
+var fingerprintRegex = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// RelayFQDN is the name of the relay's A/AAAA records, or "" without SERVER_DOMAIN_SUFFIX.
+func (c *Core) RelayFQDN(r *types.Relay) string {
+	if c.cfg.ServerDomainSuffix == "" {
+		return ""
+	}
+	return r.Name + ".relay" + c.cfg.ServerDomainSuffix
+}
+
+// relayEndpointHost is where agents dial the relay: its DNS name, else its address.
+func (c *Core) relayEndpointHost(r *types.Relay) string {
+	if fqdn := c.RelayFQDN(r); fqdn != "" {
+		return fqdn
+	}
+	if r.PublicIPv4 != "" {
+		return r.PublicIPv4
+	}
+	return r.PublicIPv6
+}
+
+// RegisterRelay exchanges a relay's registration token for a permanent relay
+// secret. The token is single-use and expires after RegistrationTokenTTL.
+func (c *Core) RegisterRelay(req *agentapi.RelayRegisterRequest, remoteIP string) (string, error) {
+	r, err := c.repos.RelayRepo.GetByID(req.RelayID)
+	if err != nil {
+		return "", err
+	}
+	if r == nil || !tokenMatches(req.RegistrationToken, r.RegistrationTokenHash) ||
+		time.Now().Unix() > r.RegistrationExpires {
+		return "", ErrRelayUnauthorized
+	}
+	if r.State == types.RelayStateDisabled {
+		return "", ErrRelayDisabled
+	}
+	fp, err := normalizeFingerprint(req.TunnelCertFingerprint)
+	if err != nil {
+		return "", err
+	}
+	if fp == "" {
+		return "", invalid("the registration needs the relay's tunnel certificate fingerprint")
+	}
+
+	secret := newToken()
+	ipv4, ipv6 := reportedIPs(req.PublicIPv4, req.PublicIPv6, remoteIP)
+	cols := map[string]any{
+		"token_hash":              hashToken(secret),
+		"registration_token_hash": "",
+		"registration_expires":    0,
+		"state":                   types.RelayStateOnline,
+		"relay_version":           req.RelayVersion,
+		"public_ipv4":             ipv4,
+		"public_ipv6":             ipv6,
+		"tunnel_cert_fingerprint": fp,
+		"last_seen":               time.Now().Unix(),
+	}
+	err = c.repos.Transaction(func(tx *db.Repositories) error {
+		if err := tx.RelayRepo.UpdateColumns(r.ID, cols); err != nil {
+			return err
+		}
+		// the agents behind it now learn the relay's address and certificate
+		return bumpRelayAndNodes(tx, r.ID)
+	})
+	if err != nil {
+		return "", err
+	}
+	c.AddAuditLog(&types.AuditLog{Type: types.AuditLogRelayRegistered, RelayID: &r.ID, Message: "relay " + req.RelayVersion})
+	c.TriggerDNS()
+	return secret, nil
+}
+
+// AuthenticateRelay checks a relay's id and secret and returns it.
+func (c *Core) AuthenticateRelay(id, secret string) (*types.Relay, error) {
+	r, err := c.repos.RelayRepo.GetByID(id)
+	if err != nil {
+		return nil, err
+	}
+	if r == nil || !tokenMatches(secret, r.TokenHash) {
+		return nil, ErrRelayUnauthorized
+	}
+	if r.State == types.RelayStateDisabled {
+		return nil, ErrRelayDisabled
+	}
+	return r, nil
+}
+
+// RelayHeartbeat records a heartbeat and returns the relay's desired revision.
+// A new certificate fingerprint or address reaches the agents behind the relay
+// through their desired state.
+func (c *Core) RelayHeartbeat(r *types.Relay, req *agentapi.RelayHeartbeatRequest, remoteIP string) (*agentapi.RelayHeartbeatResponse, error) {
+	fp, err := normalizeFingerprint(req.TunnelCertFingerprint)
+	if err != nil {
+		return nil, err
+	}
+	ipv4, ipv6 := reportedIPs(req.PublicIPv4, req.PublicIPv6, remoteIP)
+	cols := map[string]any{
+		"relay_version": req.RelayVersion,
+		"public_ipv4":   ipv4,
+		"public_ipv6":   ipv6,
+		"last_seen":     time.Now().Unix(),
+		"state":         types.RelayStateOnline,
+	}
+	fpChanged := fp != "" && fp != r.TunnelCertFingerprint
+	if fpChanged {
+		cols["tunnel_cert_fingerprint"] = fp
+	}
+	addrChanged := ipv4 != r.PublicIPv4 || ipv6 != r.PublicIPv6
+
+	ok := false
+	rev := r.DesiredRevision
+	err = c.repos.Transaction(func(tx *db.Repositories) error {
+		var err error
+		if ok, err = tx.RelayRepo.RecordHeartbeat(r.ID, cols); err != nil || !ok {
+			return err
+		}
+		if !fpChanged && !addrChanged {
+			return nil
+		}
+		if err = bumpRelayAndNodes(tx, r.ID); err != nil {
+			return err
+		}
+		cur, err := tx.RelayRepo.GetByID(r.ID)
+		if cur != nil {
+			rev = cur.DesiredRevision
+		}
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		// disabled or token rotated between authentication and now
+		return nil, ErrRelayUnauthorized
+	}
+	if r.State != types.RelayStateOnline {
+		c.AddAuditLog(&types.AuditLog{Type: types.AuditLogRelayStateChanged, RelayID: &r.ID,
+			Message: fmt.Sprintf("%s -> %s", r.State, types.RelayStateOnline)})
+	}
+	if addrChanged {
+		c.TriggerDNS()
+	}
+	return &agentapi.RelayHeartbeatResponse{DesiredRevision: rev}, nil
+}
+
+// MarkOfflineRelays sets relays without a recent heartbeat to OFFLINE. Their
+// desired state stays as it is.
+func (c *Core) MarkOfflineRelays(now time.Time) error {
+	relays, err := c.repos.RelayRepo.MarkOffline(now.Add(-RelayOfflineAfter).Unix())
+	if err != nil {
+		return err
+	}
+	for _, r := range relays {
+		c.AddAuditLog(&types.AuditLog{Type: types.AuditLogRelayStateChanged, RelayID: &r.ID,
+			Message: fmt.Sprintf("%s -> %s (no heartbeat)", types.RelayStateOnline, types.RelayStateOffline)})
+		logrus.WithField("relay", r.Name).Warn("relay went offline")
+	}
+	return nil
+}
+
+// RelayDesiredState assembles what the relay should run: which agents may
+// connect, which UDP ports it listens on and which hosts it routes.
+func (c *Core) RelayDesiredState(relayID string) (*agentapi.RelayDesiredState, error) {
+	// the revision is read before the rest, see DesiredState
+	r, err := c.repos.RelayRepo.GetByID(relayID)
+	if err != nil {
+		return nil, err
+	}
+	if r == nil {
+		return nil, ErrNotFound
+	}
+	nodes, err := c.repos.NodeRepo.GetByRelayID(relayID)
+	if err != nil {
+		return nil, err
+	}
+	servers, err := c.repos.ServerRepo.GetByRelayID(relayID)
+	if err != nil {
+		return nil, err
+	}
+
+	ds := &agentapi.RelayDesiredState{
+		Revision:   r.DesiredRevision,
+		TunnelPort: r.TunnelPort,
+		Nodes:      []agentapi.RelayNode{},
+		UDPRoutes:  []agentapi.UDPRoute{},
+		HTTPRoutes: []agentapi.HTTPRoute{},
+	}
+	active := map[string]bool{}
+	for _, n := range nodes {
+		if n.State == types.NodeStateDisabled {
+			continue
+		}
+		active[n.ID] = true
+		ds.Nodes = append(ds.Nodes, agentapi.RelayNode{NodeID: n.ID, CertFingerprint: n.TunnelCertFingerprint})
+	}
+	for _, s := range servers {
+		if !active[s.NodeID] || s.RelayPort == nil ||
+			s.State == types.ServerStateRemoving || s.State == types.ServerStateRemoved {
+			continue
+		}
+		ds.UDPRoutes = append(ds.UDPRoutes, agentapi.UDPRoute{
+			ServerID: s.ID, PublicPort: *s.RelayPort, NodeID: s.NodeID, TargetPort: s.Port,
+		})
+		// routing by Host needs a name
+		if fqdn := c.ServerFQDN(s); r.HTTPEnabled && fqdn != "" {
+			ds.HTTPRoutes = append(ds.HTTPRoutes, agentapi.HTTPRoute{
+				ServerID: s.ID, FQDN: fqdn, NodeID: s.NodeID, TargetPort: s.Port,
+			})
+		}
+	}
+	return ds, nil
+}
+
+// ApplyRelayStatus records a relay's status report. Entries about nodes or
+// servers that are not behind this relay are ignored.
+func (c *Core) ApplyRelayStatus(r *types.Relay, report *agentapi.RelayStatusReport) error {
+	if err := c.repos.RelayRepo.UpdateColumns(r.ID, map[string]any{"revision_applied": report.RevisionApplied}); err != nil {
+		return err
+	}
+	nodes, err := c.repos.NodeRepo.GetByRelayID(r.ID)
+	if err != nil {
+		return err
+	}
+	nodeIDs := map[string]bool{}
+	for _, n := range nodes {
+		nodeIDs[n.ID] = true
+	}
+	for _, t := range report.Nodes {
+		if !nodeIDs[t.NodeID] {
+			continue
+		}
+		since := t.Since
+		if !t.Connected {
+			since = 0
+		}
+		err = c.repos.NodeRepo.UpdateColumns(t.NodeID, map[string]any{
+			"tunnel_connected": t.Connected,
+			"tunnel_since":     since,
+			"tunnel_rx_bytes":  max(t.RxBytes, 0),
+			"tunnel_tx_bytes":  max(t.TxBytes, 0),
+		})
+		if err != nil {
+			return err
+		}
+	}
+
+	servers, err := c.repos.ServerRepo.GetByRelayID(r.ID)
+	if err != nil {
+		return err
+	}
+	serverIDs := map[string]bool{}
+	for _, s := range servers {
+		serverIDs[s.ID] = true
+	}
+	for _, rt := range report.Routes {
+		if !serverIDs[rt.ServerID] {
+			continue
+		}
+		state := rt.State
+		if state != types.RelayRouteOK {
+			state = types.RelayRouteError
+		}
+		err = c.repos.ServerRepo.UpdateColumns(rt.ServerID, map[string]any{
+			"relay_state":   state,
+			"relay_message": truncate(rt.Message, 1024),
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// AssignNodeRelay puts a node behind a relay, or back to direct access with
+// an empty relayID. It allocates relay ports for the node's servers and bumps
+// the revisions of the node and of both relays, so the relay opens its
+// listeners and the agent dials the tunnel on their next reconcile. Player
+// addresses change, which the UI warns about.
+func (c *Core) AssignNodeRelay(nodeID, relayID, adminID string) (*types.Node, error) {
+	var from string
+	err := c.repos.Transaction(func(tx *db.Repositories) error {
+		n, err := tx.NodeRepo.LockByID(nodeID)
+		if err != nil || n == nil {
+			return errOr(err, ErrNotFound)
+		}
+		if n.RelayID != nil {
+			from = *n.RelayID
+		}
+		if from == relayID {
+			return nil
+		}
+
+		servers, err := tx.ServerRepo.GetByNodeID(nodeID)
+		if err != nil {
+			return err
+		}
+		ports := make([]*int, len(servers)) // relay port per server, nil: direct
+		if relayID != "" {
+			r, err := tx.RelayRepo.LockByID(relayID)
+			if err != nil || r == nil {
+				return errOr(err, ErrNotFound)
+			}
+			if r.State == types.RelayStateDisabled {
+				return invalid("that relay is disabled")
+			}
+			used, err := tx.ServerRepo.UsedRelayPorts(relayID)
+			if err != nil {
+				return err
+			}
+			for i := range servers {
+				p := lowestFreePort(used, r.PortRangeStart, r.PortRangeEnd)
+				if p == 0 {
+					return ErrNoCapacity
+				}
+				ports[i] = &p
+				used = insertSorted(used, p)
+			}
+		}
+
+		for i, s := range servers {
+			cols := map[string]any{"relay_id": nil, "relay_port": nil, "relay_state": "", "relay_message": ""}
+			if relayID != "" {
+				cols["relay_id"], cols["relay_port"] = relayID, *ports[i]
+			}
+			if err = tx.ServerRepo.UpdateColumns(s.ID, cols); err != nil {
+				return err
+			}
+		}
+		cols := map[string]any{
+			"relay_id": nil, "tunnel_connected": false, "tunnel_since": 0, "tunnel_rx_bytes": 0, "tunnel_tx_bytes": 0,
+		}
+		if relayID != "" {
+			cols["relay_id"] = relayID
+		}
+		if err = tx.NodeRepo.UpdateColumns(nodeID, cols); err != nil {
+			return err
+		}
+		if _, err = tx.NodeRepo.IncrementRevision(nodeID); err != nil {
+			return err
+		}
+		for _, id := range []string{from, relayID} {
+			if id != "" {
+				if _, err = tx.RelayRepo.IncrementRevision(id); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if from != relayID {
+		c.AddAuditLog(&types.AuditLog{Type: types.AuditLogNodeRelayChanged, UserID: &adminID, NodeID: &nodeID,
+			Message: fmt.Sprintf("relay %q -> %q", from, relayID)})
+		c.TriggerDNS()
+	}
+	return c.repos.NodeRepo.GetByID(nodeID)
+}
+
+// insertSorted adds v to the ascending list.
+func insertSorted(list []int, v int) []int {
+	i := 0
+	for i < len(list) && list[i] < v {
+		i++
+	}
+	list = append(list, 0)
+	copy(list[i+1:], list[i:])
+	list[i] = v
+	return list
+}
+
+// relayFree is how many more servers a relay has public ports for.
+func relayFree(r *types.Relay, used int) int {
+	return r.PortRangeEnd - r.PortRangeStart + 1 - used
+}

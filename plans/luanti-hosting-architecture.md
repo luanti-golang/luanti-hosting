@@ -58,7 +58,7 @@ luanti-hosting/
 ```
 Patterns carried over from mt-hosting-manager:
 - gorilla/mux, gorm (pgx), golang-migrate with iofs
-- golang-jwt cookie sessions, `minetest-go/oauth`, logrus
+- golang-jwt cookie sessions, `luanti-golang/oauth`, logrus
 - statigz embed, and `WEBDEV=true` to serve files live from disk
 - the `SetupRepos(t)` test pattern, which skips unless `PGHOST` is set
 - new dependency for the tunnel: `github.com/hashicorp/yamux` (stream multiplexing over one TCP connection)
@@ -244,7 +244,7 @@ Patterns carried over from mt-hosting-manager:
 ## 5. Authentication (manager UI)
 - JWT claims are `{user_id, name, role}`, signed HS256 with `JWT_KEY` and stored in an HttpOnly, SameSite=Lax cookie. Lax is needed for the OAuth redirect flow. The session refreshes on `GET /api/login`.
 - Local login uses bcrypt, and registration is protected by a captcha (dchest/captcha).
-- GitHub, Discord and ContentDB OAuth use `minetest-go/oauth`. Each provider is enabled only when its env vars are set. The callback `/oauth_callback/{provider}` finds the user or auto-registers them, with name-clash suffixing (port of `core/register.go`).
+- GitHub, Discord and ContentDB OAuth use `luanti-golang/oauth`. Each provider is enabled only when its env vars are set. The callback `/oauth_callback/{provider}` finds the user or auto-registers them, with name-clash suffixing (port of `core/register.go`).
 - Bootstrapping the first admin: the env var `ADMIN_USERS=name1,name2` promotes matching users at login.
 - Agent and relay auth are completely separate (§4, §4a), and those routes never accept cookies.
 - Admin routes check the role against the database on every request, not only the JWT claim, so a demoted admin loses access right away.
@@ -330,7 +330,7 @@ Luanti can keep all four of its stores in Postgres: the map, players, auth and m
 - **Why per server and not one per node:** strong isolation without roles and grants, a crash or bloat stays within one server, deleting a server deletes everything, and moving a server between nodes later moves one directory. The cost is roughly 30–50 MB of RAM and one more container per server.
 - **Startup order:** the agent creates the db container first and creates the engine only once it is healthy (and, as before, once a game is installed). A db container that is not healthy keeps the server in `STARTING` with the message "waiting for database".
 - **`world.mt` ownership:** for Postgres servers the agent **merges** the four backend keys and the four `pgsql_*` connection keys into `world.mt` on every reconcile, and leaves `gameid` and all other keys alone. An edit in mtui therefore cannot point the engine at another database. The storage settings are part of the engine's spec hash, so a change recreates the engine.
-- **mtui** joins the server network and reads the same connection keys from `world.mt` (mtui's database library, minetest-go/mtdb, supports SQLite and Postgres). Login, the player list and mod storage have to be tested against Postgres.
+- **mtui** joins the server network and reads the same connection keys from `world.mt` (mtui's database library, luanti-golang/mtdb, supports SQLite and Postgres). Login, the player list and mod storage have to be tested against Postgres.
 - **SQLite stays the default.** Postgres is chosen per server at creation (`storage_backend`). Changing it later is a migration job (see below). SQLite servers get no db container and no server network.
 - **Status:** the agent reports the db container separately (`db:{state, image}`), like mtui. A server is shown as down when its database is down, since the engine cannot run without it.
 - **Removal:** the db container and the `srv-{shortid}` network are removed with the engine and mtui. With `purge_data=true` the agent also deletes `/data/servers/{id}/postgres`. Without it, the whole `/data/servers/{id}` (world and database) moves to `/data/trash/{id}-{ts}`.

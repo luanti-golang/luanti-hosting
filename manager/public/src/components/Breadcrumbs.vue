@@ -43,11 +43,11 @@ const crumbs = computed(() => {
 			<li v-for="(c, i) in crumbs" :key="i" class="breadcrumb-item"
 				:class="{active: i == crumbs.length - 1}" :aria-current="i == crumbs.length - 1 ? 'page' : undefined">
 				<router-link v-if="c.to" :to="c.to">
-					<i class="fa fa-fw" :class="c.icon" v-if="c.icon"></i>
+					<i class="fa fa-fw me-1" :class="c.icon" v-if="c.icon"></i>
 					<span :class="{'visually-hidden': i == 0}">{{c.label}}</span>
 				</router-link>
 				<template v-else>
-					<i class="fa fa-fw" :class="c.icon" v-if="c.icon && i < crumbs.length - 1"></i>
+					<i class="fa fa-fw me-1" :class="c.icon" v-if="c.icon && i < crumbs.length - 1"></i>
 					{{c.label}}
 				</template>
 			</li>

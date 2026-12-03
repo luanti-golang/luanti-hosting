@@ -3,8 +3,15 @@
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { logout as do_logout, get_claims_store, is_logged_in, has_role } from "../service/login";
+import { get_theme_pref, set_theme_pref, type ThemePref } from "../service/theme";
 
-type Menu = "admin" | "user" | null;
+type Menu = "admin" | "user" | "theme" | null;
+
+const themes: { pref: ThemePref, label: string, icon: string }[] = [
+	{ pref: "light", label: "Light", icon: "fa-sun" },
+	{ pref: "dark", label: "Dark", icon: "fa-moon" },
+	{ pref: "auto", label: "Auto", icon: "fa-circle-half-stroke" }
+];
 
 const route = useRoute();
 const router = useRouter();
@@ -19,6 +26,14 @@ const collapsed = ref(true);
 const menu = ref<Menu>(null);
 
 const toggle_menu = (m: Menu) => menu.value = menu.value == m ? null : m;
+
+const theme_pref = computed(get_theme_pref);
+const theme_icon = computed(() => themes.find(t => t.pref == theme_pref.value)?.icon);
+
+function pick_theme(pref: ThemePref) {
+	set_theme_pref(pref);
+	menu.value = null;
+}
 
 function close() {
 	menu.value = null;
@@ -92,6 +107,25 @@ async function logout() {
 								<router-link to="/admin/users" class="dropdown-item" active-class="active">
 									<i class="fa fa-users fa-fw"></i> Users
 								</router-link>
+							</li>
+						</ul>
+					</li>
+				</ul>
+				<ul class="navbar-nav me-md-2">
+					<li class="nav-item dropdown">
+						<button class="nav-link dropdown-toggle lh-theme-toggle d-flex align-items-center gap-2" type="button"
+							title="Theme" aria-label="Theme" :aria-expanded="menu == 'theme'" @click="toggle_menu('theme')">
+							<i class="fa fa-fw" :class="theme_icon"></i>
+							<span class="d-md-none">Theme</span>
+						</button>
+						<ul class="dropdown-menu dropdown-menu-end" :class="{show: menu == 'theme'}">
+							<li v-for="t in themes" :key="t.pref">
+								<button class="dropdown-item d-flex align-items-center gap-2" type="button"
+									:class="{active: theme_pref == t.pref}" :aria-pressed="theme_pref == t.pref"
+									@click="pick_theme(t.pref)">
+									<i class="fa fa-fw" :class="t.icon"></i> {{t.label}}
+									<i class="fa fa-check lh-theme-check" v-if="theme_pref == t.pref"></i>
+								</button>
 							</li>
 						</ul>
 					</li>

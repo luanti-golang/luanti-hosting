@@ -9,6 +9,9 @@ import routes from "./routes";
 import { check_login } from "./service/login";
 import { fetch_info } from "./service/info";
 import router_guards from "./util/router_guards";
+import { init_theme } from "./service/theme";
+
+init_theme();
 
 async function start() {
 	await Promise.all([fetch_info(), check_login()]);

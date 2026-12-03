@@ -1,10 +1,20 @@
 <!DOCTYPE html>
-<html lang="en" data-bs-theme="dark">
+<html lang="en">
 	<head>
 		<meta charset="UTF-8">
 		<meta name="viewport" content="width=device-width, initial-scale=1">
 		<link rel="icon" href="/src/assets/luanti-hosting-80px.png" type="image/png">
 		<title>Luanti hosting</title>
+		<script>
+			// sets the theme before the first paint, see src/service/theme.ts
+			(function() {
+				var t = localStorage.getItem("theme");
+				if (t != "light" && t != "dark") {
+					t = window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+				}
+				document.documentElement.setAttribute("data-bs-theme", t);
+			})();
+		</script>
 	</head>
 	<body>
 		<div id="app">

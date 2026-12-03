@@ -1,10 +1,21 @@
-/* theme on top of bootstrap's dark mode, colours taken from the logo */
+/* theme on top of bootstrap's light and dark modes, colours taken from the logo;
+   the mode is set on <html data-bs-theme> by src/service/theme.ts */
+
+:root {
+	--bs-body-font-family: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+	--lh-brand-blue: #3a8fd1;
+	--lh-accent-ink: #0f1a08;
+}
 
 [data-bs-theme=dark] {
+	/* fill of buttons and icons */
 	--lh-accent: #6cbf3f;
 	--lh-accent-rgb: 108, 191, 63;
 	--lh-accent-hover: #7fd150;
-	--lh-accent-ink: #0f1a08;
+	/* green text: active links, brand, breadcrumbs */
+	--lh-accent-text: #6cbf3f;
+	--lh-code-color: #e8b04b;
+	--lh-shadow: 0 .5rem 1.5rem rgba(0, 0, 0, .35);
 
 	--bs-body-bg: #111418;
 	--bs-body-bg-rgb: 17, 20, 24;
@@ -20,7 +31,31 @@
 	--bs-primary: var(--lh-accent);
 	--bs-primary-rgb: var(--lh-accent-rgb);
 	--bs-focus-ring-color: rgba(var(--lh-accent-rgb), .3);
-	--bs-body-font-family: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+}
+
+[data-bs-theme=light] {
+	/* the bright green fails contrast as text on white: text uses a darker one */
+	--lh-accent: #5fb233;
+	--lh-accent-rgb: 95, 178, 51;
+	--lh-accent-hover: #6cbf3f;
+	--lh-accent-text: #2f7a14;
+	--lh-code-color: #9a5800;
+	--lh-shadow: 0 .5rem 1.5rem rgba(20, 30, 15, .12);
+
+	--bs-body-bg: #f4f6f3;
+	--bs-body-bg-rgb: 244, 246, 243;
+	--bs-secondary-bg: #e8ece6;
+	--bs-tertiary-bg: #ffffff;
+	--bs-tertiary-bg-rgb: 255, 255, 255;
+	--bs-border-color: #dbe1d8;
+	--bs-border-color-translucent: rgba(0, 0, 0, .1);
+	--bs-link-color: #2f7a14;
+	--bs-link-color-rgb: 47, 122, 20;
+	--bs-link-hover-color: #225a0e;
+	--bs-link-hover-color-rgb: 34, 90, 14;
+	--bs-primary: #2f7a14;
+	--bs-primary-rgb: 47, 122, 20;
+	--bs-focus-ring-color: rgba(var(--lh-accent-rgb), .35);
 }
 
 body {
@@ -87,7 +122,7 @@ body {
 }
 
 .lh-brand-accent {
-	color: var(--lh-accent);
+	color: var(--lh-accent-text);
 }
 
 .lh-navbar .navbar-toggler {
@@ -115,7 +150,7 @@ body {
 }
 
 .lh-navbar .nav-link.active {
-	color: var(--lh-accent);
+	color: var(--lh-accent-text);
 	background: rgba(var(--lh-accent-rgb), .1);
 }
 
@@ -147,11 +182,11 @@ body {
 	--bs-dropdown-border-color: var(--bs-border-color);
 	--bs-dropdown-border-radius: .65rem;
 	--bs-dropdown-link-active-bg: rgba(var(--lh-accent-rgb), .15);
-	--bs-dropdown-link-active-color: var(--lh-accent);
+	--bs-dropdown-link-active-color: var(--lh-accent-text);
 	--bs-dropdown-item-border-radius: .4rem;
 	padding: .35rem;
 	min-width: 12rem;
-	box-shadow: 0 .5rem 1.5rem rgba(0, 0, 0, .35);
+	box-shadow: var(--lh-shadow);
 }
 
 .lh-navbar .dropdown-item {
@@ -171,7 +206,7 @@ body {
 	width: 1.75rem;
 	height: 1.75rem;
 	border-radius: 50%;
-	background: linear-gradient(135deg, #6cbf3f, #3a8fd1);
+	background: linear-gradient(135deg, var(--lh-accent), var(--lh-brand-blue));
 	color: #fff;
 	font-size: .8rem;
 	font-weight: 700;
@@ -218,7 +253,7 @@ body {
 }
 
 .lh-breadcrumbs a:hover {
-	color: var(--lh-accent);
+	color: var(--lh-accent-text);
 }
 
 .lh-breadcrumbs .breadcrumb-item.active {
@@ -250,7 +285,7 @@ body {
 	height: 2.5rem;
 	border-radius: .65rem;
 	background: rgba(var(--lh-accent-rgb), .12);
-	color: var(--lh-accent);
+	color: var(--lh-accent-text);
 	font-size: 1.1rem;
 	flex-shrink: 0;
 }
@@ -282,7 +317,7 @@ body {
 
 .table {
 	--bs-table-bg: transparent;
-	--bs-table-striped-bg: rgba(255, 255, 255, .02);
+	--bs-table-striped-bg: rgba(var(--bs-emphasis-color-rgb), .02);
 	--bs-table-hover-bg: rgba(var(--lh-accent-rgb), .05);
 	vertical-align: middle;
 }
@@ -334,7 +369,7 @@ body {
 }
 
 code {
-	color: #e8b04b;
+	color: var(--lh-code-color);
 }
 
 /* auth and landing pages */
@@ -381,7 +416,23 @@ code {
 }
 
 .lh-feature i {
-	color: var(--lh-accent);
+	color: var(--lh-accent-text);
 	font-size: 1.4rem;
 	margin-bottom: .75rem;
+}
+
+/* theme switcher */
+
+.lh-navbar .lh-theme-toggle {
+	padding-left: .6rem;
+	padding-right: .6rem;
+}
+
+.lh-navbar .dropdown-toggle.lh-theme-toggle::after {
+	display: none;
+}
+
+.lh-theme-check {
+	margin-left: auto;
+	padding-left: 1rem;
 }

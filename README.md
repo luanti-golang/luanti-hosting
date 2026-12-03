@@ -15,8 +15,10 @@ The architecture plan and implementation progress: [plans/luanti-hosting-archite
 ```sh
 docker compose up                          # postgres + manager on :8080
 docker compose --profile agent up agent    # local agent (needs AGENT_ID/AGENT_TOKEN)
-docker compose --profile relay up relay    # local relay (needs RELAY_ID/RELAY_TOKEN; create it with
-                                           # tunnel port 7400 and public ports 40000-40009)
+docker compose --profile relay up relay traefik  # local relay + traefik (needs RELAY_ID/RELAY_TOKEN;
+                                                 # create it as "dev", public ports 40000-40009)
+scripts/e2e-relay.sh up                    # end-to-end check of a relayed node, own compose project
+scripts/e2e-relay.sh down                  # ... and its cleanup
 docker compose run --rm integration-test   # tests against postgres
 ```
 

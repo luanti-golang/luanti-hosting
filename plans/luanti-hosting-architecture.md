@@ -315,7 +315,7 @@ Explicitly out of scope for the MVP: billing, backups/S3, restore, custom domain
   - unit: relay port allocation, relay desired-state assembly, Traefik config generation, `tunnelproto` framing, datagram MAC checks, fingerprint pinning, UDP session expiry
   - tunnel: in-process tests with a real relay and a real agent tunnel client against a UDP echo server and an HTTP test server, including WebSocket upgrades, reconnects, rejected certificates on both sides (wrong relay fingerprint, unknown agent), forged UDP datagrams, and a key rotation on either side
   - API contract: httptest tests for the relay endpoints, like the agent's
-  - end-to-end in dev compose (no kernel features are needed, so this runs locally): add the relay and Traefik to the compose file, assign the local node to the relay, and check that a Luanti client can join via `localhost:{relay_port}` and that mtui answers through Traefik with the right `Host` header
+  - end-to-end in dev compose (no kernel features are needed, so this runs locally): `scripts/e2e-relay.sh up` starts its own compose project with the relay and Traefik (sharing the relay's network namespace, without ACME), assigns the local node to the relay, creates a server and checks that a Luanti client handshake works via `localhost:{relay_port}` and that mtui answers through Traefik for `https://world.luanti.local:8443/`. `scripts/e2e-relay.sh down` cleans up.
   - end-to-end with real NAT (manual, two machines): the relay on a public VM, the node behind NAT. Check that players can join via `{fqdn}:{relay_port}`, that `https://{fqdn}/` serves mtui with a valid certificate, and that unassigning the relay closes the listeners, the Traefik routers and the tunnel.
 
 ## 10. Postgres storage and backups (post-MVP)

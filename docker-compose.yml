@@ -38,6 +38,8 @@ services:
       COOKIE_SECURE: "false"
       WEBDEV: "true"
       DNS_PROVIDER: none
+      # set to .luanti.local for relays with HTTP routing (scripts/e2e-relay.sh)
+      SERVER_DOMAIN_SUFFIX: ${SERVER_DOMAIN_SUFFIX:-}
     depends_on:
       postgres:
         condition: service_started
@@ -55,7 +57,8 @@ services:
       - "go_dir:/go"
       - "go_cache:/root/.cache"
       - "/var/run/docker.sock:/var/run/docker.sock"
-      - "/tmp/luanti-hosting-data:/tmp/luanti-hosting-data" # same path inside and out
+      # same path inside and out; the e2e script uses its own dir
+      - "${AGENT_DATA_DIR:-/tmp/luanti-hosting-data}:${AGENT_DATA_DIR:-/tmp/luanti-hosting-data}"
     working_dir: /src
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -63,7 +66,7 @@ services:
       MANAGER_URL: http://manager:8080
       AGENT_ID: ${AGENT_ID:-}
       AGENT_TOKEN: ${AGENT_TOKEN:-}
-      DATA_DIR: /tmp/luanti-hosting-data
+      DATA_DIR: ${AGENT_DATA_DIR:-/tmp/luanti-hosting-data}
       LOGLEVEL: debug
       NO_PROXY: "localhost,manager"
       no_proxy: "localhost,manager"
@@ -73,7 +76,7 @@ services:
 
   relay:
     image: golang:1.26
-    profiles: ["relay"] # start with: docker compose --profile relay up relay
+    profiles: ["relay"] # start with: docker compose --profile relay up relay traefik
     volumes:
       - ".:/src"
       - "go_dir:/go"
@@ -86,21 +89,39 @@ services:
       RELAY_TOKEN: ${RELAY_TOKEN:-}
       PUBLIC_IPV4: 127.0.0.1
       TUNNEL_PORT: 7400
-      # published below so the proxy can be tried with: curl -H 'Host: <fqdn>' localhost:7480
-      HTTP_LISTEN: 0.0.0.0:7480
-      TRAEFIK_LISTEN: 0.0.0.0:7481
       LOGLEVEL: debug
       NO_PROXY: "localhost,manager"
       no_proxy: "localhost,manager"
+    networks:
+      default:
+        # with SERVER_DOMAIN_SUFFIX=.luanti.local, agents dial the relay named
+        # "dev" at this name, which leads here over the compose network
+        aliases: ["dev.relay.luanti.local"]
     ports:
-      - "7400:7400/tcp"
-      - "7400:7400/udp"
-      - "40000-40009:40000-40009/udp"
-      - "127.0.0.1:7480:7480"
-      - "127.0.0.1:7481:7481"
+      - "40000-40009:40000-40009/udp" # game traffic (create the relay with this range)
+      - "8000:80"                     # traefik, in this network namespace
+      - "8443:443"
     depends_on:
       - manager
     command: ["go", "run", "./cmd/relay"]
+
+  traefik:
+    # like the generated compose file, but without ACME: routers fall back to
+    # Traefik's self-signed default certificate (curl -k)
+    image: traefik:v3
+    profiles: ["relay"]
+    # shares the relay's network namespace, as network_mode: host does on a relay host,
+    # so the relay's 127.0.0.1:7480 and :7481 are reachable
+    network_mode: "service:relay"
+    depends_on:
+      - relay
+    command:
+      - --entrypoints.web.address=:80
+      - --entrypoints.web.http.redirections.entrypoint.to=websecure
+      - --entrypoints.websecure.address=:443
+      - --providers.http.endpoint=http://127.0.0.1:7481/traefik/config
+      - --providers.http.pollinterval=5s
+      - --log.level=INFO
 
   integration-test:
     image: golang:1.26

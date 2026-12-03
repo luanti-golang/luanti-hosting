@@ -25,6 +25,8 @@ services:
       PGPORT: 5432
       LOGLEVEL: debug
       BASEURL: http://localhost:8080
+      JWT_KEY: dev-jwt-key-change-me
+      ADMIN_USERS: admin
       COOKIE_SECURE: "false"
       WEBDEV: "true"
       DNS_PROVIDER: none

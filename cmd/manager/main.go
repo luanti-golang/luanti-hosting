@@ -9,6 +9,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/luanti-hosting/luanti-hosting/manager/db"
+	"github.com/luanti-hosting/luanti-hosting/manager/types"
 	"github.com/luanti-hosting/luanti-hosting/manager/web"
 	"github.com/sirupsen/logrus"
 )
@@ -19,6 +21,21 @@ func main() {
 	if lvl, err := logrus.ParseLevel(os.Getenv("LOGLEVEL")); err == nil {
 		logrus.SetLevel(lvl)
 	}
+
+	cfg := types.NewConfig()
+	if err := cfg.Validate(); err != nil {
+		logrus.WithError(err).Fatal("invalid configuration")
+	}
+
+	sqlDB, g, err := db.Init(db.DSNFromEnv())
+	if err != nil {
+		logrus.WithError(err).Fatal("database connection failed")
+	}
+	defer sqlDB.Close()
+	if err = db.Migrate(sqlDB); err != nil {
+		logrus.WithError(err).Fatal("database migration failed")
+	}
+	_ = db.NewRepositories(g) // handed to core/web from step 3 on
 
 	srv := &http.Server{
 		Addr:              ":8080",

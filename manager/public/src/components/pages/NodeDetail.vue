@@ -7,6 +7,9 @@ import type { Node, Server } from "../../types";
 import NodeState from "../NodeState.vue";
 import NodeForm from "../NodeForm.vue";
 import InstallCommand from "../InstallCommand.vue";
+import PageHeader from "../PageHeader.vue";
+import ServerState from "../ServerState.vue";
+import { set_crumb_label } from "../../service/breadcrumb";
 
 const props = defineProps<{ id: string }>();
 const router = useRouter();
@@ -23,6 +26,7 @@ async function load() {
 		return;
 	}
 	node.value = d.node;
+	set_crumb_label(d.node.name);
 	servers.value = d.servers;
 	edit.value = { ...d.node };
 }
@@ -63,57 +67,70 @@ onMounted(load);
 
 <template>
 	<div v-if="node">
-		<h4>
-			<i class="fa fa-server"></i> {{node.name}}
+		<PageHeader :title="node.name" icon="fa-server" :subtitle="node.alias || undefined">
 			<NodeState :state="node.state"/>
-		</h4>
+			<template #actions>
+				<button class="btn btn-outline-warning" @click="rotate"><i class="fa fa-key"></i> Rotate token</button>
+				<button class="btn btn-outline-secondary" @click="toggle_disabled">
+					<i class="fa" :class="node.state == 'DISABLED' ? 'fa-play' : 'fa-pause'"></i>
+					{{ node.state == 'DISABLED' ? "Enable" : "Disable" }}
+				</button>
+				<button class="btn btn-outline-danger" @click="remove" :disabled="servers.length > 0"
+					:title="servers.length > 0 ? 'Remove its servers first' : ''">
+					<i class="fa fa-trash"></i> Delete
+				</button>
+			</template>
+		</PageHeader>
 		<InstallCommand v-if="install_command" :command="install_command"/>
 		<div class="alert alert-warning" v-if="node.state == 'CREATED' && !install_command">
+			<i class="fa fa-hourglass-half"></i>
 			Waiting for the agent to register. Lost the install command? Rotate the token to get a new one.
 		</div>
-		<div class="row">
-			<div class="col-md-6">
-				<table class="table">
-					<tbody>
-						<tr><th>ID</th><td><code>{{node.id}}</code></td></tr>
-						<tr><th>Address</th><td>{{node.ipv4}} {{node.ipv6}}</td></tr>
-						<tr><th>Last seen</th><td>{{format_ago(node.last_seen)}}</td></tr>
-						<tr><th>Agent / Docker</th><td>{{node.agent_version || "-"}} / {{node.docker_version || "-"}}</td></tr>
-						<tr><th>Created</th><td>{{format_time(node.created)}}</td></tr>
-						<tr><th>Servers</th><td>{{servers.length}} / {{node.max_servers}}</td></tr>
-						<tr><th>Revision</th><td>{{node.revision_applied}} applied of {{node.desired_revision}}</td></tr>
-					</tbody>
-				</table>
-				<div class="d-flex gap-2">
-					<button class="btn btn-warning" @click="rotate"><i class="fa fa-key"></i> Rotate token</button>
-					<button class="btn btn-secondary" @click="toggle_disabled">
-						<i class="fa" :class="node.state == 'DISABLED' ? 'fa-play' : 'fa-pause'"></i>
-						{{ node.state == 'DISABLED' ? "Enable" : "Disable" }}
-					</button>
-					<button class="btn btn-danger" @click="remove" :disabled="servers.length > 0"
-						:title="servers.length > 0 ? 'Remove its servers first' : ''">
-						<i class="fa fa-trash"></i> Delete
-					</button>
+		<div class="row g-3">
+			<div class="col-lg-6">
+				<div class="card h-100">
+					<div class="card-header">Details</div>
+					<table class="table lh-kv">
+						<tbody>
+							<tr><th>ID</th><td><code>{{node.id}}</code></td></tr>
+							<tr><th>Address</th><td>{{node.ipv4}} {{node.ipv6}}</td></tr>
+							<tr><th>Last seen</th><td>{{format_ago(node.last_seen)}}</td></tr>
+							<tr><th>Agent / Docker</th><td>{{node.agent_version || "-"}} / {{node.docker_version || "-"}}</td></tr>
+							<tr><th>Created</th><td>{{format_time(node.created)}}</td></tr>
+							<tr><th>Servers</th><td>{{servers.length}} / {{node.max_servers}}</td></tr>
+							<tr><th>Revision</th><td>{{node.revision_applied}} applied of {{node.desired_revision}}</td></tr>
+						</tbody>
+					</table>
 				</div>
 			</div>
-			<div class="col-md-6">
-				<form @submit.prevent="save" class="card p-3" v-if="edit">
-					<h5>Settings</h5>
-					<NodeForm v-model="edit" :create="false"/>
-					<div class="mt-3">
+			<div class="col-lg-6">
+				<form @submit.prevent="save" class="card h-100" v-if="edit">
+					<div class="card-header">Settings</div>
+					<div class="card-body">
+						<NodeForm v-model="edit" :create="false"/>
+					</div>
+					<div class="card-footer d-flex align-items-center justify-content-end gap-2">
+						<span class="text-success" v-if="saved"><i class="fa fa-check"></i> Saved</span>
 						<button type="submit" class="btn btn-primary"><i class="fa fa-save"></i> Save</button>
-						<span class="text-success ms-2" v-if="saved"><i class="fa fa-check"></i> Saved</span>
 					</div>
 				</form>
 			</div>
 		</div>
-		<h5 class="mt-4">Servers</h5>
-		<table class="table table-sm">
-			<thead><tr><th>Name</th><th>Port</th><th>State</th></tr></thead>
-			<tbody>
-				<tr v-for="s in servers" :key="s.id"><td><router-link :to="'/servers/' + s.id">{{s.name}}</router-link></td><td>{{s.port}}</td><td>{{s.state}}</td></tr>
-				<tr v-if="servers.length == 0"><td colspan="3" class="text-muted">No servers on this node.</td></tr>
-			</tbody>
-		</table>
+		<div class="card mt-3">
+			<div class="card-header">Servers on this node</div>
+			<div class="table-responsive">
+				<table class="table table-hover">
+					<thead><tr><th>Name</th><th>Port</th><th>State</th></tr></thead>
+					<tbody>
+						<tr v-for="s in servers" :key="s.id">
+							<td><router-link :to="'/servers/' + s.id" class="fw-medium">{{s.name}}</router-link></td>
+							<td>{{s.port}}</td>
+							<td><ServerState :state="s.state"/></td>
+						</tr>
+						<tr v-if="servers.length == 0"><td colspan="3" class="lh-empty">No servers on this node.</td></tr>
+					</tbody>
+				</table>
+			</div>
+		</div>
 	</div>
 </template>

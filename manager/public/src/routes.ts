@@ -19,42 +19,55 @@ declare module "vue-router" {
 		loggedIn?: boolean;
 		// needs that role
 		requiredRole?: UserRole;
+		// breadcrumb label; pages of a single record set theirs with set_crumb_label
+		title?: string;
+		// font awesome icon of the breadcrumb
+		icon?: string;
+		// name of the route one level up in the breadcrumbs
+		parent?: string;
 	}
 }
 
 const routes: RouteRecordRaw[] = [{
-	path: "/", component: Start
+	path: "/", name: "home", component: Start,
+	meta: { title: "Home", icon: "fa-house" }
 }, {
-	path: "/login", component: Login
+	path: "/login", name: "login", component: Login,
+	meta: { title: "Login", parent: "home" }
 }, {
-	path: "/register", component: Register
+	path: "/register", name: "register", component: Register,
+	meta: { title: "Register", parent: "home" }
 }, {
-	path: "/profile", component: Profile,
-	meta: { loggedIn: true }
+	path: "/profile", name: "profile", component: Profile,
+	meta: { loggedIn: true, title: "Profile", parent: "home" }
 }, {
-	path: "/servers", component: Servers,
-	meta: { loggedIn: true }
+	path: "/servers", name: "servers", component: Servers,
+	meta: { loggedIn: true, title: "My servers", icon: "fa-cubes", parent: "home" }
 }, {
-	path: "/servers/create", component: ServerCreate,
-	meta: { loggedIn: true }
+	path: "/servers/create", name: "server-create", component: ServerCreate,
+	meta: { loggedIn: true, title: "Create", parent: "servers" }
 }, {
-	path: "/servers/:id", component: ServerDetail, props: true,
-	meta: { loggedIn: true }
+	path: "/servers/:id", name: "server", component: ServerDetail, props: true,
+	meta: { loggedIn: true, title: "Server", parent: "servers" }
 }, {
-	path: "/admin/servers", component: AllServers,
-	meta: { requiredRole: "ADMIN" }
+	// a breadcrumb group, without a page of its own
+	path: "/admin", name: "admin", redirect: "/admin/nodes",
+	meta: { title: "Admin", icon: "fa-screwdriver-wrench", parent: "home" }
 }, {
-	path: "/admin/users", component: Users,
-	meta: { requiredRole: "ADMIN" }
+	path: "/admin/servers", name: "admin-servers", component: AllServers,
+	meta: { requiredRole: "ADMIN", title: "All servers", parent: "admin" }
 }, {
-	path: "/admin/nodes", component: Nodes,
-	meta: { requiredRole: "ADMIN" }
+	path: "/admin/users", name: "admin-users", component: Users,
+	meta: { requiredRole: "ADMIN", title: "Users", parent: "admin" }
 }, {
-	path: "/admin/nodes/create", component: NodeCreate,
-	meta: { requiredRole: "ADMIN" }
+	path: "/admin/nodes", name: "admin-nodes", component: Nodes,
+	meta: { requiredRole: "ADMIN", title: "Nodes", parent: "admin" }
 }, {
-	path: "/admin/nodes/:id", component: NodeDetail, props: true,
-	meta: { requiredRole: "ADMIN" }
+	path: "/admin/nodes/create", name: "admin-node-create", component: NodeCreate,
+	meta: { requiredRole: "ADMIN", title: "Create", parent: "admin-nodes" }
+}, {
+	path: "/admin/nodes/:id", name: "admin-node", component: NodeDetail, props: true,
+	meta: { requiredRole: "ADMIN", title: "Node", parent: "admin-nodes" }
 }];
 
 export default routes;

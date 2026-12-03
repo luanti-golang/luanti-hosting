@@ -5,6 +5,7 @@ import { create_server, get_node_choices } from "../../api/server";
 import { get_info_store } from "../../service/info";
 import { get_claims_store } from "../../service/login";
 import type { NodeChoice, ServerCreate } from "../../types";
+import PageHeader from "../PageHeader.vue";
 
 // "My World!" -> "my-world"
 const to_label = (s: string) => s.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").substring(0, 63);
@@ -47,50 +48,53 @@ onMounted(async () => nodes.value = await get_node_choices() ?? []);
 </script>
 
 <template>
-	<h4><i class="fa fa-cubes"></i> Create server</h4>
+	<PageHeader title="Create server" icon="fa-cubes" subtitle="Set up a new Luanti server with mtui"/>
 	<div class="alert alert-warning" v-if="nodes.length == 0">
-		No node has room for a new server right now.
+		<i class="fa fa-triangle-exclamation"></i> No node has room for a new server right now.
 	</div>
-	<form @submit.prevent="create" class="card p-3">
-		<div class="row g-3">
-			<div class="col-md-6">
-				<label class="form-label">Name</label>
-				<input class="form-control" v-model="server.name" required maxlength="64" placeholder="My world">
-			</div>
-			<div class="col-md-6">
-				<label class="form-label">Address name</label>
-				<input class="form-control" v-model="server.dns_name" @input="label_edited = true" required
-					pattern="[a-z0-9]([a-z0-9-]*[a-z0-9])?" maxlength="63">
-				<div class="form-text">Part of the server's address: lower case letters, digits and '-'.</div>
-			</div>
-			<div class="col-md-4">
-				<label class="form-label">Node</label>
-				<select class="form-select" v-model="server.node_id">
-					<option value="">Automatic</option>
-					<option v-for="n in nodes" :key="n.id" :value="n.id">
-						{{n.alias || n.name}} ({{n.free}} free)
-					</option>
-				</select>
-			</div>
-			<div class="col-md-4">
-				<label class="form-label">Engine version</label>
-				<input class="form-control" v-model="server.engine_version" required>
-				<div class="form-text">Tag of <code>ghcr.io/luanti-org/luanti</code></div>
-			</div>
-			<div class="col-md-4">
-				<label class="form-label">mtui version</label>
-				<input class="form-control" v-model="server.ui_version" required>
-				<div class="form-text">Tag of <code>ghcr.io/minetest-go/mtui</code></div>
-			</div>
-			<div class="col-md-4">
-				<label class="form-label">In-game admin</label>
-				<input class="form-control" v-model="server.admin" :placeholder="claims ? claims.name : ''" maxlength="20">
-				<div class="form-text">Defaults to your user name.</div>
+	<form @submit.prevent="create" class="card">
+		<div class="card-body">
+			<div class="row g-3">
+				<div class="col-md-6">
+					<label class="form-label">Name</label>
+					<input class="form-control" v-model="server.name" required maxlength="64" placeholder="My world">
+				</div>
+				<div class="col-md-6">
+					<label class="form-label">Address name</label>
+					<input class="form-control" v-model="server.dns_name" @input="label_edited = true" required
+						pattern="[a-z0-9]([a-z0-9-]*[a-z0-9])?" maxlength="63">
+					<div class="form-text">Part of the server's address: lower case letters, digits and '-'.</div>
+				</div>
+				<div class="col-md-4">
+					<label class="form-label">Node</label>
+					<select class="form-select" v-model="server.node_id">
+						<option value="">Automatic</option>
+						<option v-for="n in nodes" :key="n.id" :value="n.id">
+							{{n.alias || n.name}} ({{n.free}} free)
+						</option>
+					</select>
+				</div>
+				<div class="col-md-4">
+					<label class="form-label">Engine version</label>
+					<input class="form-control" v-model="server.engine_version" required>
+					<div class="form-text">Tag of <code>ghcr.io/luanti-org/luanti</code></div>
+				</div>
+				<div class="col-md-4">
+					<label class="form-label">mtui version</label>
+					<input class="form-control" v-model="server.ui_version" required>
+					<div class="form-text">Tag of <code>ghcr.io/minetest-go/mtui</code></div>
+				</div>
+				<div class="col-md-4">
+					<label class="form-label">In-game admin</label>
+					<input class="form-control" v-model="server.admin" :placeholder="claims ? claims.name : ''" maxlength="20">
+					<div class="form-text">Defaults to your user name.</div>
+				</div>
 			</div>
 		</div>
-		<div class="mt-3">
-			<button type="submit" class="btn btn-success" :disabled="busy || nodes.length == 0">
-				<i class="fa fa-plus"></i> Create
+		<div class="card-footer d-flex justify-content-end gap-2">
+			<router-link to="/servers" class="btn btn-outline-secondary">Cancel</router-link>
+			<button type="submit" class="btn btn-primary" :disabled="busy || nodes.length == 0">
+				<i class="fa" :class="busy ? 'fa-spinner fa-spin' : 'fa-plus'"></i> Create
 			</button>
 		</div>
 	</form>

@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { get_server, update_server, delete_server, forget_server } from "../../api/server";
 import { has_role } from "../../service/login";
 import { format_time, format_ago } from "../../util/format";
 import type { ServerUpdate, ServerView } from "../../types";
 import ServerState from "../ServerState.vue";
+import PageHeader from "../PageHeader.vue";
+import { set_crumb_label } from "../../service/breadcrumb";
 
 const props = defineProps<{ id: string }>();
 const router = useRouter();
@@ -18,6 +20,16 @@ let timer: number | undefined;
 
 const server = computed(() => view.value?.server);
 const removing = computed(() => server.value?.state == "REMOVING");
+const copied = ref(false);
+
+watch(() => server.value?.name, name => name && set_crumb_label(name));
+
+async function copy_address() {
+	if (view.value?.address.game_address) {
+		await navigator.clipboard.writeText(view.value.address.game_address);
+		copied.value = true;
+	}
+}
 
 async function load() {
 	view.value = await get_server(props.id);
@@ -79,83 +91,100 @@ onUnmounted(() => clearInterval(timer));
 
 <template>
 	<div v-if="view && server">
-		<h4>
-			<i class="fa fa-cubes"></i> {{server.name}}
+		<PageHeader :title="server.name" icon="fa-cubes" :subtitle="'on ' + view.node_name">
 			<ServerState :state="server.state"/>
-		</h4>
+			<template #actions>
+				<a :href="view.address.ui_url" target="_blank" rel="noopener" class="btn btn-primary" v-if="view.address.ui_url">
+					<i class="fa fa-arrow-up-right-from-square"></i> Open mtui
+				</a>
+			</template>
+		</PageHeader>
 		<div class="alert alert-warning" v-if="server.state == 'SETUP'">
-			Install a game in mtui to start the server.
+			<i class="fa fa-gamepad"></i> Install a game in mtui to start the server.
 		</div>
 		<div class="alert alert-info" v-if="removing">
-			Removing: waiting for the node to remove the containers.
+			<i class="fa fa-spinner fa-spin"></i> Removing: waiting for the node to remove the containers.
 		</div>
-		<div class="alert alert-danger" v-if="server.state == 'ERROR'">{{server.status_message}}</div>
-		<div class="row">
-			<div class="col-md-6">
-				<table class="table">
-					<tbody>
-						<tr>
-							<th>Game address</th>
-							<td>
-								<code v-if="view.address.game_address">{{view.address.game_address}}</code>
-								<span class="text-muted" v-else>known once the node has registered</span>
-							</td>
-						</tr>
-						<tr>
-							<th>mtui</th>
-							<td>
-								<a :href="view.address.ui_url" target="_blank" v-if="view.address.ui_url">{{view.address.ui_url}}</a>
-								<span v-else>-</span>
-							</td>
-						</tr>
-						<tr><th>Status</th><td>{{server.status_message || "-"}}</td></tr>
-						<tr>
-							<th>Engine</th>
-							<td>
-								{{server.engine_state || "-"}}
-								<span v-if="server.engine_restarts" class="text-warning">({{server.engine_restarts}} restarts)</span>
-								<div class="text-muted small">{{server.engine_image}}</div>
-							</td>
-						</tr>
-						<tr>
-							<th>mtui container</th>
-							<td>{{server.ui_state || "-"}} <div class="text-muted small">{{server.ui_image}}</div></td>
-						</tr>
-						<tr><th>Last report</th><td>{{format_ago(server.status_updated)}}</td></tr>
-						<tr><th>Node</th><td>{{view.node_name}}</td></tr>
-						<tr><th>In-game admin</th><td>{{server.admin}}</td></tr>
-						<tr><th>Created</th><td>{{format_time(server.created)}}</td></tr>
-					</tbody>
-				</table>
-			</div>
-			<div class="col-md-6">
-				<form @submit.prevent="save" class="card p-3 mb-3" v-if="edit">
-					<h5>Settings</h5>
-					<fieldset :disabled="removing">
-						<label class="form-label">Name</label>
-						<input class="form-control mb-2" v-model="edit.name" required maxlength="64">
-						<label class="form-label">Engine version</label>
-						<input class="form-control mb-2" v-model="edit.engine_version" required>
-						<label class="form-label">mtui version</label>
-						<input class="form-control mb-2" v-model="edit.ui_version" required>
-						<button type="submit" class="btn btn-primary"><i class="fa fa-save"></i> Save</button>
-						<span class="text-success ms-2" v-if="saved"><i class="fa fa-check"></i> Saved</span>
-					</fieldset>
-				</form>
-				<div class="card p-3 border-danger" v-if="!removing">
-					<h5>Remove</h5>
-					<div class="form-check mb-2">
-						<input class="form-check-input" type="checkbox" id="purge" v-model="purge">
-						<label class="form-check-label" for="purge">Also delete the world</label>
-					</div>
-					<div>
-						<button class="btn btn-danger" @click="remove"><i class="fa fa-trash"></i> Remove server</button>
+		<div class="alert alert-danger" v-if="server.state == 'ERROR'">
+			<i class="fa fa-triangle-exclamation"></i> {{server.status_message}}
+		</div>
+		<div class="row g-3">
+			<div class="col-lg-7">
+				<div class="card">
+					<div class="card-header">Connection</div>
+					<div class="card-body">
+						<div class="text-body-secondary small mb-1">Game address</div>
+						<div class="d-flex align-items-center gap-2" v-if="view.address.game_address">
+							<code class="fs-5">{{view.address.game_address}}</code>
+							<button class="btn btn-sm btn-outline-secondary" @click="copy_address" title="Copy">
+								<i class="fa" :class="copied ? 'fa-check' : 'fa-copy'"></i>
+							</button>
+						</div>
+						<span class="text-body-secondary" v-else>known once the node has registered</span>
+						<div class="text-body-secondary small mt-3 mb-1">mtui</div>
+						<a :href="view.address.ui_url" target="_blank" rel="noopener" v-if="view.address.ui_url">{{view.address.ui_url}}</a>
+						<span v-else>-</span>
 					</div>
 				</div>
-				<div class="card p-3 border-warning" v-if="removing && has_role('ADMIN')">
-					<h5>Node gone?</h5>
-					<p class="small">Forget the server without waiting for its node.</p>
-					<div><button class="btn btn-warning" @click="forget"><i class="fa fa-eraser"></i> Forget</button></div>
+				<div class="card mt-3">
+					<div class="card-header">Status</div>
+					<table class="table lh-kv">
+						<tbody>
+							<tr><th>Status</th><td>{{server.status_message || "-"}}</td></tr>
+							<tr>
+								<th>Engine</th>
+								<td>
+									{{server.engine_state || "-"}}
+									<span v-if="server.engine_restarts" class="text-warning">({{server.engine_restarts}} restarts)</span>
+									<div class="text-body-secondary small">{{server.engine_image}}</div>
+								</td>
+							</tr>
+							<tr>
+								<th>mtui container</th>
+								<td>{{server.ui_state || "-"}} <div class="text-body-secondary small">{{server.ui_image}}</div></td>
+							</tr>
+							<tr><th>Last report</th><td>{{format_ago(server.status_updated)}}</td></tr>
+							<tr><th>Node</th><td>{{view.node_name}}</td></tr>
+							<tr><th>In-game admin</th><td>{{server.admin}}</td></tr>
+							<tr><th>Created</th><td>{{format_time(server.created)}}</td></tr>
+						</tbody>
+					</table>
+				</div>
+			</div>
+			<div class="col-lg-5">
+				<form @submit.prevent="save" class="card" v-if="edit">
+					<div class="card-header">Settings</div>
+					<fieldset :disabled="removing">
+						<div class="card-body">
+							<label class="form-label">Name</label>
+							<input class="form-control mb-3" v-model="edit.name" required maxlength="64">
+							<label class="form-label">Engine version</label>
+							<input class="form-control mb-3" v-model="edit.engine_version" required>
+							<label class="form-label">mtui version</label>
+							<input class="form-control" v-model="edit.ui_version" required>
+						</div>
+						<div class="card-footer d-flex align-items-center justify-content-end gap-2">
+							<span class="text-success" v-if="saved"><i class="fa fa-check"></i> Saved</span>
+							<button type="submit" class="btn btn-primary"><i class="fa fa-save"></i> Save</button>
+						</div>
+					</fieldset>
+				</form>
+				<div class="card border-danger mt-3" v-if="!removing">
+					<div class="card-header"><i class="fa fa-triangle-exclamation"></i> Danger zone</div>
+					<div class="card-body">
+						<div class="form-check mb-3">
+							<input class="form-check-input" type="checkbox" id="purge" v-model="purge">
+							<label class="form-check-label" for="purge">Also delete the world</label>
+						</div>
+						<button class="btn btn-outline-danger" @click="remove"><i class="fa fa-trash"></i> Remove server</button>
+					</div>
+				</div>
+				<div class="card border-warning mt-3" v-if="removing && has_role('ADMIN')">
+					<div class="card-header">Node gone?</div>
+					<div class="card-body">
+						<p class="small">Forget the server without waiting for its node.</p>
+						<button class="btn btn-warning" @click="forget"><i class="fa fa-eraser"></i> Forget</button>
+					</div>
 				</div>
 			</div>
 		</div>

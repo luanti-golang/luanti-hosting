@@ -82,7 +82,7 @@ onMounted(async () => nodes.value = await get_node_choices() ?? []);
 				<div class="col-md-4">
 					<label class="form-label">mtui version</label>
 					<input class="form-control" v-model="server.ui_version" required>
-					<div class="form-text">Tag of <code>ghcr.io/minetest-go/mtui</code></div>
+					<div class="form-text">Tag of <code>ghcr.io/luanti-golang/mtui</code></div>
 				</div>
 				<div class="col-md-4">
 					<label class="form-label">In-game admin</label>

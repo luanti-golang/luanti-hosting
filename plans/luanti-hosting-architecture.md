@@ -103,7 +103,7 @@ Patterns carried over from mt-hosting-manager:
     - mounts only the server's world dir at `/world`, not the docker socket
     - each container carries a hash of its spec (label `luanti-hosting.spec`). A changed spec, e.g. a new `engine_version`, makes the agent pull the new image first and then recreate the container, so a version that cannot be pulled leaves the old one running. The world stays on disk. A container stopped by hand is started again.
   - **mtui container `mtui-{shortid}`**, the view and admin tool:
-    - image `ghcr.io/minetest-go/mtui:{ui_version}`
+    - image `ghcr.io/luanti-golang/mtui:{ui_version}`
     - env `WORLD_DIR=/world`, `MINETEST_CONFIG`, `TAIL_ENGINE_LOGFILE`, `JWT_KEY`, `API_KEY` (= the server's `mtui_mod_key`), `SERVER_NAME`, `INSTALL_MTUI_MOD=true`, `ENABLE_FEATURES` (agent env `MTUI_FEATURES`, default `api,shell,luashell,minetest_config,modmanagement,signup,chat,minetest_web`), `PROVISION_GAME` (agent env `PROVISION_GAME`, default `https://github.com/luanti-org/minetest_game`: the game mtui installs into `world/game` on first start), `COOKIE_SECURE=false`. mtui has no engine control at all, and it gets **no docker socket**. Hostname `mtui-{shortid}`. It runs as `30000:30000`, the engine image's user and owner of the world dir, so files mtui writes (the game, mods, config) stay writable for the engine.
     - mounts the world dir (which holds the game) so it can show and edit files, mods and config
     - on the `luanti` network, labelled `luanti-hosting.role=ui`; publishes its HTTP port (8080) on host TCP `{port}`, so the UI is reachable at `http://{fqdn}:{port}/`
@@ -256,7 +256,7 @@ Patterns carried over from mt-hosting-manager:
   - OAuth: `GITHUB_CLIENTID/SECRET`, `DISCORD_CLIENTID/SECRET`, `CDB_CLIENTID/SECRET`
   - DNS: `DNS_PROVIDER` (hetzner|none), `HETZNER_DNS_TOKEN`, `HETZNER_ZONE_NAME`, `SERVER_DOMAIN_SUFFIX` (e.g. `.luanti.example`)
   - `AGENT_IMAGE`, `RELAY_IMAGE`, `ACME_EMAIL` (default for the generated relay compose file), the standard `PG*` vars, `LOGLEVEL`
-- **Agent:** `MANAGER_URL`, `AGENT_ID`, `AGENT_TOKEN`, `DATA_DIR`, `PUBLIC_IPV4/6`, `POLL_INTERVAL`, `LOGLEVEL`, `ENGINE_IMAGE` / `UI_IMAGE` (repositories, default `ghcr.io/luanti-org/luanti` / `ghcr.io/minetest-go/mtui`), `MTUI_FEATURES`, `PROVISION_GAME`, and the proxy vars `http_proxy` / `https_proxy` / `no_proxy` (lower and upper case), which the agent passes on to the engine and mtui containers; the engine also gets `mtui-{shortid}` appended to `no_proxy` so its mod reaches mtui directly
+- **Agent:** `MANAGER_URL`, `AGENT_ID`, `AGENT_TOKEN`, `DATA_DIR`, `PUBLIC_IPV4/6`, `POLL_INTERVAL`, `LOGLEVEL`, `ENGINE_IMAGE` / `UI_IMAGE` (repositories, default `ghcr.io/luanti-org/luanti` / `ghcr.io/luanti-golang/mtui`), `MTUI_FEATURES`, `PROVISION_GAME`, and the proxy vars `http_proxy` / `https_proxy` / `no_proxy` (lower and upper case), which the agent passes on to the engine and mtui containers; the engine also gets `mtui-{shortid}` appended to `no_proxy` so its mod reaches mtui directly
 - **Relay:** `MANAGER_URL`, `RELAY_ID`, `RELAY_TOKEN`, `DATA_DIR`, `PUBLIC_IPV4/6`, `TUNNEL_PORT`, `POLL_INTERVAL`, `LOGLEVEL`. Traefik is configured by flags in the generated compose file (§4a).
 
 ## 7. Frontend pages (MVP)

@@ -51,7 +51,7 @@ func TestE2E(t *testing.T) {
 	r := reconcile.New(&reconcile.Config{
 		DataDir:      dataDir,
 		EngineImage:  "ghcr.io/luanti-org/luanti",
-		UIImage:      "ghcr.io/minetest-go/mtui",
+		UIImage:      "ghcr.io/luanti-golang/mtui",
 		MtuiFeatures: "api,luashell,modmanagement,minetest_config,signup",
 	}, d)
 

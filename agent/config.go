@@ -51,7 +51,7 @@ func ConfigFromEnv() (*Config, error) {
 		PollInterval:      10 * time.Second,
 		HeartbeatInterval: 15 * time.Second,
 		EngineImage:       envOr("ENGINE_IMAGE", "ghcr.io/luanti-org/luanti"),
-		UIImage:           envOr("UI_IMAGE", "ghcr.io/minetest-go/mtui"),
+		UIImage:           envOr("UI_IMAGE", "ghcr.io/luanti-golang/mtui"),
 		MtuiFeatures:      envOr("MTUI_FEATURES", DefaultMtuiFeatures),
 		ProvisionGame:     envOr("PROVISION_GAME", DefaultProvisionGame),
 		Proxy:             map[string]string{},

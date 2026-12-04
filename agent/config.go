@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/luanti-hosting/luanti-hosting/agent/tunnel"
+	"github.com/luanti-hosting/luanti-hosting/agentapi"
 )
 
 type Config struct {
@@ -13,8 +14,6 @@ type Config struct {
 	AgentID      string
 	AgentToken   string
 	DataDir      string
-	PublicIPv4   string
-	PublicIPv6   string
 	PollInterval time.Duration
 	// HeartbeatInterval is fixed in production; tests shorten it.
 	HeartbeatInterval time.Duration
@@ -24,9 +23,12 @@ type Config struct {
 	MtuiFeatures  string // ENABLE_FEATURES passed to mtui
 	ProvisionGame string // PROVISION_GAME passed to mtui: git url of the game it installs
 
-	// TunnelTargetHost is where relayed traffic goes: the host's published
-	// engine and mtui ports, reached through --add-host host.docker.internal:host-gateway.
-	TunnelTargetHost string
+	// Container is the agent's own container (name or id), which it attaches
+	// to the luanti network to reach engines and mtuis by name. Empty skips
+	// that, e.g. in tests that run the agent outside docker.
+	Container string
+	// TunnelTarget overrides where the tunnel reaches a server; for tests.
+	TunnelTarget func(s *agentapi.DesiredServer) tunnel.Target
 	// TunnelTimings adjusts the tunnel client's timings; for tests.
 	TunnelTimings func(*tunnel.Client)
 
@@ -46,8 +48,6 @@ var ProxyVars = []string{
 const (
 	DefaultMtuiFeatures  = "api,shell,luashell,minetest_config,modmanagement,signup,chat,minetest_web"
 	DefaultProvisionGame = "https://github.com/luanti-org/minetest_game"
-	// DefaultTunnelTargetHost needs the install command's --add-host.
-	DefaultTunnelTargetHost = "host.docker.internal"
 )
 
 func ConfigFromEnv() (*Config, error) {
@@ -56,20 +56,24 @@ func ConfigFromEnv() (*Config, error) {
 		AgentID:           os.Getenv("AGENT_ID"),
 		AgentToken:        os.Getenv("AGENT_TOKEN"),
 		DataDir:           envOr("DATA_DIR", "/data"),
-		PublicIPv4:        os.Getenv("PUBLIC_IPV4"),
-		PublicIPv6:        os.Getenv("PUBLIC_IPV6"),
+		Container:         os.Getenv("AGENT_CONTAINER"),
 		PollInterval:      10 * time.Second,
 		HeartbeatInterval: 15 * time.Second,
 		EngineImage:       envOr("ENGINE_IMAGE", "ghcr.io/luanti-org/luanti"),
 		UIImage:           envOr("UI_IMAGE", "ghcr.io/luanti-golang/mtui"),
 		MtuiFeatures:      envOr("MTUI_FEATURES", DefaultMtuiFeatures),
 		ProvisionGame:     envOr("PROVISION_GAME", DefaultProvisionGame),
-		TunnelTargetHost:  envOr("TUNNEL_TARGET_HOST", DefaultTunnelTargetHost),
 		Proxy:             map[string]string{},
 	}
 	for _, k := range ProxyVars {
 		if v := os.Getenv(k); v != "" {
 			cfg.Proxy[k] = v
+		}
+	}
+	if cfg.Container == "" {
+		// docker sets a container's hostname to its short id
+		if h, err := os.Hostname(); err == nil {
+			cfg.Container = h
 		}
 	}
 	if v := os.Getenv("POLL_INTERVAL"); v != "" {

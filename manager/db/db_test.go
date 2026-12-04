@@ -18,18 +18,27 @@ func createUser(t *testing.T, repos *db.Repositories, name string) *types.User {
 	return u
 }
 
+func createRelay(t *testing.T, repos *db.Repositories, name string) *types.Relay {
+	r := &types.Relay{Name: name, State: types.RelayStateCreated, TunnelPort: 7400,
+		PortRangeStart: 40000, PortRangeEnd: 40009, DesiredRevision: 1}
+	require.NoError(t, repos.RelayRepo.Insert(r))
+	return r
+}
+
+// createNode creates a node behind a new relay named after it.
 func createNode(t *testing.T, repos *db.Repositories, name string) *types.Node {
-	n := &types.Node{
-		Name: name, State: types.NodeStateCreated, MaxServers: 10,
-		PortRangeStart: 30000, PortRangeEnd: 30999, DesiredRevision: 1,
-	}
+	return createNodeBehind(t, repos, name, createRelay(t, repos, "relay-"+name))
+}
+
+func createNodeBehind(t *testing.T, repos *db.Repositories, name string, r *types.Relay) *types.Node {
+	n := &types.Node{Name: name, State: types.NodeStateCreated, MaxServers: 10, RelayID: r.ID, DesiredRevision: 1}
 	require.NoError(t, repos.NodeRepo.Insert(n))
 	return n
 }
 
 func createServer(t *testing.T, repos *db.Repositories, u *types.User, n *types.Node, dnsName string, port int) *types.Server {
 	s := &types.Server{
-		UserID: u.ID, NodeID: n.ID, Name: dnsName, DNSName: dnsName, Port: port,
+		UserID: u.ID, NodeID: n.ID, RelayID: n.RelayID, Name: dnsName, DNSName: dnsName, Port: port,
 		EngineVersion: "5.10.0", UIVersion: "latest", JWTKey: "jwt", MtuiModKey: "mod",
 		Admin: "admin", State: types.ServerStateCreated,
 	}
@@ -86,8 +95,8 @@ func TestNodeRepository(t *testing.T) {
 	repos := testutil.SetupRepos(t)
 
 	n := createNode(t, repos, "node1")
-	assert.Error(t, repos.NodeRepo.Insert(&types.Node{Name: "node1", PortRangeStart: 1, PortRangeEnd: 2}), "duplicate name")
-	assert.Error(t, repos.NodeRepo.Insert(&types.Node{Name: "bad", PortRangeStart: 31000, PortRangeEnd: 30000}), "invalid range")
+	assert.Error(t, repos.NodeRepo.Insert(&types.Node{Name: "node1", RelayID: n.RelayID}), "duplicate name")
+	assert.Error(t, repos.NodeRepo.Insert(&types.Node{Name: "norelay"}), "a node needs a relay")
 
 	rev, err := repos.NodeRepo.IncrementRevision(n.ID)
 	require.NoError(t, err)
@@ -124,18 +133,20 @@ func TestServerRepository(t *testing.T) {
 	u := createUser(t, repos, "alice")
 	n := createNode(t, repos, "node1")
 
-	s1 := createServer(t, repos, u, n, "first", 30001)
-	createServer(t, repos, u, n, "second", 30000)
+	s1 := createServer(t, repos, u, n, "first", 40001)
+	createServer(t, repos, u, n, "second", 40000)
 
-	// unique dns name and (node, port)
-	assert.Error(t, repos.ServerRepo.Insert(&types.Server{UserID: u.ID, NodeID: n.ID, Name: "x", DNSName: "first", Port: 30005,
+	// unique dns name and (relay, port)
+	assert.Error(t, repos.ServerRepo.Insert(&types.Server{UserID: u.ID, NodeID: n.ID, RelayID: n.RelayID, Name: "x", DNSName: "first", Port: 40005,
 		EngineVersion: "x", UIVersion: "x", JWTKey: "x", MtuiModKey: "x"}))
-	assert.Error(t, repos.ServerRepo.Insert(&types.Server{UserID: u.ID, NodeID: n.ID, Name: "x", DNSName: "third", Port: 30001,
+	assert.Error(t, repos.ServerRepo.Insert(&types.Server{UserID: u.ID, NodeID: n.ID, RelayID: n.RelayID, Name: "x", DNSName: "third", Port: 40001,
 		EngineVersion: "x", UIVersion: "x", JWTKey: "x", MtuiModKey: "x"}))
+	assert.Error(t, repos.ServerRepo.Insert(&types.Server{UserID: u.ID, NodeID: n.ID, Name: "x", DNSName: "fourth", Port: 40002,
+		EngineVersion: "x", UIVersion: "x", JWTKey: "x", MtuiModKey: "x"}), "a server needs a relay")
 
-	ports, err := repos.ServerRepo.UsedPorts(n.ID)
+	ports, err := repos.ServerRepo.UsedPorts(n.RelayID)
 	require.NoError(t, err)
-	assert.Equal(t, []int{30000, 30001}, ports)
+	assert.Equal(t, []int{40000, 40001}, ports)
 
 	count, err := repos.ServerRepo.CountByNodeID(n.ID)
 	require.NoError(t, err)
@@ -171,7 +182,7 @@ func TestTransaction(t *testing.T) {
 	// rollback: server insert and revision bump are both undone
 	errBoom := errors.New("boom")
 	err := repos.Transaction(func(tx *db.Repositories) error {
-		createServer(t, tx, u, n, "rolledback", 30000)
+		createServer(t, tx, u, n, "rolledback", 40000)
 		if _, err := tx.NodeRepo.IncrementRevision(n.ID); err != nil {
 			return err
 		}
@@ -188,7 +199,7 @@ func TestTransaction(t *testing.T) {
 
 	// commit
 	require.NoError(t, repos.Transaction(func(tx *db.Repositories) error {
-		createServer(t, tx, u, n, "committed", 30000)
+		createServer(t, tx, u, n, "committed", 40000)
 		_, err := tx.NodeRepo.IncrementRevision(n.ID)
 		return err
 	}))
@@ -219,13 +230,7 @@ func TestRelayRepository(t *testing.T) {
 	repos := testutil.SetupRepos(t)
 	u := createUser(t, repos, "alice")
 
-	newRelay := func(name string) *types.Relay {
-		r := &types.Relay{Name: name, State: types.RelayStateCreated, TunnelPort: 7400,
-			PortRangeStart: 40000, PortRangeEnd: 40009, DesiredRevision: 1}
-		require.NoError(t, repos.RelayRepo.Insert(r))
-		return r
-	}
-	r := newRelay("relay1")
+	r := createRelay(t, repos, "relay1")
 	assert.NotEmpty(t, r.ID)
 	assert.Error(t, repos.RelayRepo.Insert(&types.Relay{Name: "relay1", TunnelPort: 7400, PortRangeStart: 40000, PortRangeEnd: 40009}), "unique name")
 	assert.Error(t, repos.RelayRepo.Insert(&types.Relay{Name: "bad", TunnelPort: 0, PortRangeStart: 40000, PortRangeEnd: 40009}), "tunnel port")
@@ -235,23 +240,21 @@ func TestRelayRepository(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), rev)
 
-	// servers: a relay port needs a relay and is unique per relay
-	n := createNode(t, repos, "node1")
-	other := createNode(t, repos, "node2")
-	srv := func(dnsName string, node *types.Node, port int, relayID *string, relayPort *int) error {
-		return repos.ServerRepo.Insert(&types.Server{UserID: u.ID, NodeID: node.ID, Name: dnsName, DNSName: dnsName, Port: port,
-			EngineVersion: "x", UIVersion: "x", JWTKey: "x", MtuiModKey: "x", RelayID: relayID, RelayPort: relayPort})
+	// servers: a port is unique per relay, also across its nodes
+	n := createNodeBehind(t, repos, "node1", r)
+	other := createNodeBehind(t, repos, "node2", r)
+	r2 := createRelay(t, repos, "relay2")
+	third := createNodeBehind(t, repos, "node3", r2)
+	srv := func(dnsName string, node *types.Node, port int) error {
+		return repos.ServerRepo.Insert(&types.Server{UserID: u.ID, NodeID: node.ID, RelayID: node.RelayID, Name: dnsName, DNSName: dnsName, Port: port,
+			EngineVersion: "x", UIVersion: "x", JWTKey: "x", MtuiModKey: "x"})
 	}
-	p0, p1 := 40000, 40001
-	require.NoError(t, srv("a", n, 30000, &r.ID, &p0))
-	require.NoError(t, srv("b", n, 30001, &r.ID, &p1))
-	assert.Error(t, srv("c", other, 30000, &r.ID, &p0), "relay port taken")
-	assert.Error(t, srv("d", other, 30000, &r.ID, nil), "relay id without a port")
-	assert.Error(t, srv("e", other, 30000, nil, &p0), "relay port without a relay")
-	r2 := newRelay("relay2")
-	require.NoError(t, srv("f", other, 30000, &r2.ID, &p0), "the same port on another relay")
+	require.NoError(t, srv("a", n, 40000))
+	require.NoError(t, srv("b", n, 40001))
+	assert.Error(t, srv("c", other, 40000), "port taken on the relay")
+	require.NoError(t, srv("f", third, 40000), "the same port on another relay")
 
-	ports, err := repos.ServerRepo.UsedRelayPorts(r.ID)
+	ports, err := repos.ServerRepo.UsedPorts(r.ID)
 	require.NoError(t, err)
 	assert.Equal(t, []int{40000, 40001}, ports)
 	count, err := repos.ServerRepo.CountByRelayID(r.ID)
@@ -259,15 +262,14 @@ func TestRelayRepository(t *testing.T) {
 	assert.Equal(t, int64(2), count)
 
 	// nodes behind a relay
-	require.NoError(t, repos.NodeRepo.UpdateColumns(n.ID, map[string]any{"relay_id": r.ID}))
 	nodes, err := repos.NodeRepo.GetByRelayID(r.ID)
 	require.NoError(t, err)
-	require.Len(t, nodes, 1)
+	require.Len(t, nodes, 2)
 	require.NoError(t, repos.NodeRepo.IncrementRevisionByRelay(r.ID))
 	got, err := repos.NodeRepo.GetByID(n.ID)
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), got.DesiredRevision)
-	assert.Equal(t, &r.ID, got.RelayID)
+	assert.Equal(t, r.ID, got.RelayID)
 
 	// a relay in use cannot be deleted
 	assert.Error(t, repos.RelayRepo.Delete(r.ID))

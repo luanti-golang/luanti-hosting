@@ -42,6 +42,8 @@ func (d *contractDocker) EnsureNetwork(_ context.Context, name string) error {
 	return nil
 }
 
+func (d *contractDocker) ConnectContainer(context.Context, string, string) error { return nil }
+
 func (d *contractDocker) hasNetwork() bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -59,9 +61,11 @@ func TestAgentContract(t *testing.T) {
 	srv := httptest.NewServer(api.Router(nil))
 	defer srv.Close()
 
-	node, token, err := api.Core().CreateNode(&core.NodeSettings{
-		Name: "contract", PortRangeStart: 30000, PortRangeEnd: 30099,
+	rl, _, err := api.Core().CreateRelay(&core.RelaySettings{
+		Name: "relay", PortRangeStart: 40000, PortRangeEnd: 40009, TunnelPort: 7400, ACMEEmail: "ops@example.org",
 	}, "admin")
+	require.NoError(t, err)
+	node, token, err := api.Core().CreateNode(&core.NodeSettings{Name: "contract", RelayID: rl.ID}, "admin")
 	require.NoError(t, err)
 
 	cfg := &agent.Config{

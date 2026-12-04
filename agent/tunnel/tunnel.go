@@ -1,9 +1,9 @@
-// Package tunnel is the agent's end of the relay tunnel, used only on nodes
-// behind a relay. It dials the relay over mutual TLS (pinning the relay's
+// Package tunnel is the agent's end of the relay tunnel, the only way players
+// reach a node. It dials the relay over mutual TLS (pinning the relay's
 // certificate), serves the HTTP streams the relay opens by piping them to the
-// servers' mtui ports, and carries game traffic over the UDP channel: one
-// local UDP socket per player session, talking to the server's engine port.
-// Everything is outbound, so it works behind NAT.
+// servers' mtui, and carries game traffic over the UDP channel: one local UDP
+// socket per player session, talking to the server's engine. Everything is
+// outbound, so it works behind NAT.
 package tunnel
 
 import (
@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -33,10 +32,16 @@ const (
 	stableAfter = 30 * time.Second
 )
 
+// Target is where the agent reaches one server: host:port of its engine
+// (UDP) and of its mtui (TCP).
+type Target struct {
+	Engine string
+	UI     string
+}
+
 type Client struct {
-	cert       *tls.Certificate
-	targetHost string
-	log        *logrus.Entry
+	cert *tls.Certificate
+	log  *logrus.Entry
 
 	// Timings; tests shorten them. Set before the first Apply.
 	Keepalive  time.Duration
@@ -45,7 +50,7 @@ type Client struct {
 	MaxBackoff time.Duration
 
 	mu       sync.Mutex
-	ports    map[string]int // server id -> port of the engine (UDP) and mtui (TCP)
+	targets  map[string]Target // by server id
 	endpoint string
 	relayFP  string
 	cancel   context.CancelFunc
@@ -53,27 +58,25 @@ type Client struct {
 	since    time.Time // zero while disconnected
 }
 
-// New creates a client that presents cert and reaches the servers' ports on
-// targetHost (host.docker.internal: the ports engine and mtui publish).
-func New(cert *tls.Certificate, targetHost string) *Client {
+// New creates a client that presents cert.
+func New(cert *tls.Certificate) *Client {
 	return &Client{
 		cert:       cert,
-		targetHost: targetHost,
 		log:        logrus.WithField("component", "tunnel"),
 		Keepalive:  DefaultKeepalive,
 		SessionTTL: DefaultSessionTTL,
 		MinBackoff: time.Second,
 		MaxBackoff: time.Minute,
-		ports:      map[string]int{},
+		targets:    map[string]Target{},
 	}
 }
 
 // Apply sets the relay to keep a tunnel to and the servers it may reach.
-// A nil relay (the node is direct again) closes the tunnel; a new endpoint or
-// relay certificate reconnects.
-func (c *Client) Apply(relay *agentapi.DesiredRelay, ports map[string]int) {
+// A nil relay (not known yet) closes the tunnel; a new endpoint or relay
+// certificate reconnects.
+func (c *Client) Apply(relay *agentapi.DesiredRelay, targets map[string]Target) {
 	c.mu.Lock()
-	c.ports = ports
+	c.targets = targets
 	endpoint, fp := "", ""
 	if relay != nil {
 		endpoint, fp = relay.Endpoint, tunnelproto.NormalizeFingerprint(relay.CertFingerprint)
@@ -125,15 +128,11 @@ func (c *Client) Info() *agentapi.TunnelInfo {
 	return &agentapi.TunnelInfo{Connected: true, Since: c.since.Unix()}
 }
 
-func (c *Client) port(serverID string) (int, bool) {
+func (c *Client) target(serverID string) (Target, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	p, ok := c.ports[serverID]
-	return p, ok
-}
-
-func (c *Client) target(port int) string {
-	return net.JoinHostPort(c.targetHost, strconv.Itoa(port))
+	t, ok := c.targets[serverID]
+	return t, ok
 }
 
 // run keeps the tunnel up, reconnecting with backoff, until ctx ends.
@@ -240,7 +239,7 @@ func (c *Client) acceptStreams(sess *yamux.Session) {
 	}
 }
 
-// serveStream connects one relay stream to a server's mtui port.
+// serveStream connects one relay stream to a server's mtui.
 func (c *Client) serveStream(st net.Conn) {
 	defer st.Close()
 	_ = st.SetDeadline(time.Now().Add(dialTimeout))
@@ -252,12 +251,12 @@ func (c *Client) serveStream(st net.Conn) {
 		_ = tunnelproto.WriteStreamResult(st, tunnelproto.StreamBadRequest)
 		return
 	}
-	port, ok := c.port(serverID)
+	t, ok := c.target(serverID)
 	if !ok {
 		_ = tunnelproto.WriteStreamResult(st, tunnelproto.StreamUnknownServer)
 		return
 	}
-	up, err := net.DialTimeout("tcp", c.target(port), dialTimeout)
+	up, err := net.DialTimeout("tcp", t.UI, dialTimeout)
 	if err != nil {
 		c.log.WithError(err).WithField("server", serverID).Debug("mtui unreachable")
 		_ = tunnelproto.WriteStreamResult(st, tunnelproto.StreamDialFailed)
@@ -367,13 +366,14 @@ func (l *link) session(key sessionKey) *udpSession {
 	if s := l.sessions[key]; s != nil {
 		return s
 	}
-	port, ok := l.c.port(key.server)
+	t, ok := l.c.target(key.server)
 	if !ok {
 		return nil
 	}
-	addr, err := net.ResolveUDPAddr("udp", l.c.target(port))
+	addr, err := net.ResolveUDPAddr("udp", t.Engine)
 	if err != nil {
-		l.c.log.WithError(err).Warn("resolving the engine address failed")
+		// e.g. no engine container while the server waits for a game
+		l.c.log.WithError(err).WithField("server", key.server).Debug("resolving the engine address failed")
 		return nil
 	}
 	conn, err := net.DialUDP("udp", nil, addr)

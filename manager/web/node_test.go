@@ -55,12 +55,18 @@ func TestNodeLifecycleOverHTTP(t *testing.T) {
 	assert.Equal(t, 403, user.do("GET", "/api/admin/nodes", nil, nil))
 	assert.Equal(t, 403, user.do("POST", "/api/admin/nodes", map[string]any{"name": "carols-node"}, nil))
 
-	// create
-	assert.Equal(t, 400, admin.do("POST", "/api/admin/nodes", map[string]any{"name": "Bad Name"}, nil))
+	// create, behind a relay
+	relay := &web.RelayInstall{}
+	require.Equal(t, 200, admin.do("POST", "/api/admin/relays", map[string]any{
+		"name": "relay-1", "port_range_start": 40000, "port_range_end": 40009, "tunnel_port": 7400, "acme_email": "ops@example.org",
+	}, relay))
+	assert.Equal(t, 400, admin.do("POST", "/api/admin/nodes", map[string]any{"name": "Bad Name", "relay_id": relay.Relay.ID}, nil))
+	assert.Equal(t, 400, admin.do("POST", "/api/admin/nodes", map[string]any{"name": "no-relay"}, nil))
 	install := &web.NodeInstall{}
 	require.Equal(t, 200, admin.do("POST", "/api/admin/nodes", map[string]any{
-		"name": "node-1", "max_servers": 5, "port_range_start": 30000, "port_range_end": 30099,
+		"name": "node-1", "max_servers": 5, "relay_id": relay.Relay.ID,
 	}, install))
+	assert.Equal(t, relay.Relay.ID, install.Node.RelayID)
 	assert.NotContains(t, mustJSON(t, install.Node), "registration_token_hash")
 	token := regexp.MustCompile(`AGENT_TOKEN=([0-9a-f]{64})`).FindStringSubmatch(install.InstallCommand)
 	require.Len(t, token, 2, install.InstallCommand)
@@ -97,9 +103,10 @@ func TestNodeLifecycleOverHTTP(t *testing.T) {
 	// update
 	updated := &types.Node{}
 	require.Equal(t, 200, admin.do("POST", "/api/admin/nodes/"+nodeID, map[string]any{
-		"alias": "Main", "max_servers": 8, "port_range_start": 30000, "port_range_end": 30199,
+		"alias": "Main", "max_servers": 8,
 	}, updated))
 	assert.Equal(t, "Main", updated.Alias)
+	assert.Equal(t, 8, updated.MaxServers)
 
 	// disable: the agent is rejected with 403
 	require.Equal(t, 200, admin.do("POST", "/api/admin/nodes/"+nodeID+"/disable", nil, nil))

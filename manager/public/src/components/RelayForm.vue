@@ -20,7 +20,7 @@ const r = defineModel<RelaySettings>({ required: true });
 		<div class="col-md-4">
 			<label class="form-label">Public port range start</label>
 			<input class="form-control" type="number" min="1024" max="65535" v-model.number="r.port_range_start">
-			<div class="form-text">One UDP port per relayed server.</div>
+			<div class="form-text">One UDP port per server.</div>
 		</div>
 		<div class="col-md-4">
 			<label class="form-label">Public port range end</label>
@@ -31,18 +31,13 @@ const r = defineModel<RelaySettings>({ required: true });
 			<input class="form-control" type="number" min="1024" max="65535" v-model.number="r.tunnel_port">
 			<div class="form-text">TCP and UDP, where agents connect. Outside the range.</div>
 		</div>
-		<div class="col-12">
-			<div class="form-check">
-				<input class="form-check-input" type="checkbox" id="http_enabled" v-model="r.http_enabled">
-				<label class="form-check-label" for="http_enabled">
-					Serve mtui over HTTPS (runs Traefik next to the relay and gets certificates)
-				</label>
-			</div>
-		</div>
-		<div class="col-md-6" v-if="create && r.http_enabled">
+		<div class="col-md-6" v-if="create">
 			<label class="form-label">ACME email</label>
 			<input class="form-control" type="email" v-model="r.acme_email" placeholder="ops@example.org">
-			<div class="form-text">For Let's Encrypt. Only goes into the compose file. Leave empty for the manager's default.</div>
+			<div class="form-text">
+				Traefik next to the relay serves mtui over HTTPS with Let's Encrypt certificates. Only goes into the
+				compose file. Leave empty for the manager's default.
+			</div>
 		</div>
 	</div>
 </template>

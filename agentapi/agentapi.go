@@ -4,7 +4,8 @@ package agentapi
 
 // ProtocolVersion is sent by agents in the ProtocolHeader on every call.
 // The manager answers incompatible versions with 426 Upgrade Required.
-const ProtocolVersion = 1
+// Version 2: every node is behind a relay; agents publish no host ports.
+const ProtocolVersion = 2
 
 const (
 	ProtocolHeader = "X-Agent-Protocol"
@@ -18,8 +19,6 @@ type RegisterRequest struct {
 	RegistrationToken string `json:"registration_token"`
 	AgentVersion      string `json:"agent_version"`
 	DockerVersion     string `json:"docker_version"`
-	IPv4              string `json:"ipv4,omitempty"`
-	IPv6              string `json:"ipv6,omitempty"`
 }
 
 type RegisterResponse struct {
@@ -30,13 +29,11 @@ type RegisterResponse struct {
 
 type HeartbeatRequest struct {
 	AgentVersion string             `json:"agent_version"`
-	IPv4         string             `json:"ipv4,omitempty"`
-	IPv6         string             `json:"ipv6,omitempty"`
 	DiskFree     int64              `json:"disk_free"`
 	Containers   []ManagedContainer `json:"containers"`
 
 	// TunnelCertFingerprint is the SHA-256 of the agent's tunnel certificate,
-	// reported once the node is relayed. The manager passes it on to the relay.
+	// reported once it exists. The manager passes it on to the relay.
 	TunnelCertFingerprint string `json:"tunnel_cert_fingerprint,omitempty"`
 	// Tunnel is the agent's own view of its relay connection. Informational:
 	// the manager shows the relay's view.
@@ -71,8 +68,9 @@ const (
 
 type DesiredState struct {
 	Revision int64 `json:"revision"`
-	// Relay is set when the node is behind a relay whose address and
-	// certificate are known; absent means direct.
+	// Relay is the relay every node is behind. It is absent only until the
+	// relay has registered and its address and certificate are known; until
+	// then the node's servers run but nobody can reach them.
 	Relay   *DesiredRelay   `json:"relay,omitempty"`
 	Servers []DesiredServer `json:"servers"`
 }
@@ -83,8 +81,11 @@ type DesiredRelay struct {
 }
 
 type DesiredServer struct {
-	ID            string         `json:"id"`
-	FQDN          string         `json:"fqdn"`
+	ID   string `json:"id"`
+	FQDN string `json:"fqdn"`
+	// Port is the server's public UDP port on the relay. The engine listens
+	// on the same port inside its container, so announcements carry the
+	// right one; nothing is published on the node.
 	Port          int            `json:"port"`
 	EngineVersion string         `json:"engine_version"`
 	UIVersion     string         `json:"ui_version"`

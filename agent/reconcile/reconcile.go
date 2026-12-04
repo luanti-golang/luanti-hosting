@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -37,7 +38,8 @@ const (
 	// to it, and mtui runs as the same user, so both can write the world.
 	EngineUID = 30000
 
-	mtuiPort = 8080
+	// UIPort is the port mtui listens on inside its container.
+	UIPort = 8080
 )
 
 // Docker is the part of the docker daemon the reconciler uses.
@@ -83,6 +85,15 @@ func shortID(id string) string {
 
 func EngineName(id string) string { return "engine-" + shortID(id) }
 func UIName(id string) string     { return "mtui-" + shortID(id) }
+
+// EngineAddr is where the engine of a server listens (UDP), on the luanti
+// network. port is the server's public port, which the engine listens on too.
+func EngineAddr(id string, port int) string {
+	return net.JoinHostPort(EngineName(id), strconv.Itoa(port))
+}
+
+// UIAddr is where mtui of a server listens (TCP), on the luanti network.
+func UIAddr(id string) string { return net.JoinHostPort(UIName(id), strconv.Itoa(UIPort)) }
 
 func (r *Reconciler) serverDir(id string) string { return filepath.Join(r.cfg.DataDir, "servers", id) }
 func (r *Reconciler) worldDir(id string) string  { return filepath.Join(r.serverDir(id), "world") }
@@ -241,7 +252,9 @@ func serverName(s *agentapi.DesiredServer) string {
 
 // engineSpec: the luanti dedicated server on the world dir. The game is the
 // one mtui installed into world/game, which the engine loads as the world's
-// embedded game.
+// embedded game. It listens on the server's public port inside its own
+// network namespace and publishes nothing: the agent's tunnel reaches it over
+// the luanti network.
 func (r *Reconciler) engineSpec(s *agentapi.DesiredServer) *docker.ContainerSpec {
 	return &docker.ContainerSpec{
 		Name:  EngineName(s.ID),
@@ -257,14 +270,13 @@ func (r *Reconciler) engineSpec(s *agentapi.DesiredServer) *docker.ContainerSpec
 		Env:     r.proxyEnv(UIName(s.ID)),
 		Labels:  labels(s.ID, RoleEngine),
 		Mounts:  []docker.Mount{{Source: r.worldDir(s.ID), Target: "/world"}},
-		Ports:   []docker.Port{{Host: s.Port, Container: s.Port, Proto: "udp"}},
 		Network: docker.NetworkName,
 	}
 }
 
 // uiSpec: mtui as view and admin tool. It gets no docker socket and cannot
 // start or stop the engine; its mod in the engine reaches it by hostname over
-// the luanti network.
+// the luanti network, and so does the agent's tunnel.
 func (r *Reconciler) uiSpec(s *agentapi.DesiredServer) *docker.ContainerSpec {
 	name := UIName(s.ID)
 	return &docker.ContainerSpec{
@@ -282,11 +294,10 @@ func (r *Reconciler) uiSpec(s *agentapi.DesiredServer) *docker.ContainerSpec {
 			"INSTALL_MTUI_MOD=true",
 			"ENABLE_FEATURES=" + r.cfg.MtuiFeatures,
 			"PROVISION_GAME=" + r.cfg.ProvisionGame,
-			"COOKIE_SECURE=false", // served over plain http on the node's port
+			"COOKIE_SECURE=true", // served only over https, through the relay's traefik
 		}, r.proxyEnv()...),
 		Labels:  labels(s.ID, RoleUI),
 		Mounts:  []docker.Mount{{Source: r.worldDir(s.ID), Target: "/world"}},
-		Ports:   []docker.Port{{Host: s.Port, Container: mtuiPort, Proto: "tcp"}},
 		Network: docker.NetworkName,
 	}
 }
@@ -330,19 +341,25 @@ func (r *Reconciler) ensureFiles(s *agentapi.DesiredServer) error {
 }
 
 func minetestConf(s *agentapi.DesiredServer) string {
-	return strings.Join([]string{
+	lines := []string{
 		"# written once by luanti-hosting; edit it in mtui",
+		"# the port is set on the command line: the public port on the relay",
 		"server_name = " + serverName(s),
-		"port = " + strconv.Itoa(s.Port),
 		"name = " + s.Admin,
 		"server_announce = false",
+	}
+	if s.FQDN != "" {
+		// announcements would otherwise name the node's address, not the relay's
+		lines = append(lines, "server_address = "+s.FQDN)
+	}
+	return strings.Join(append(lines,
 		"",
 		"# connects the engine to mtui through mtui's mod",
-		"mtui.url = http://" + UIName(s.ID) + ":" + strconv.Itoa(mtuiPort),
-		"mtui.key = " + s.MtuiModKey,
+		"mtui.url = http://"+UIAddr(s.ID),
+		"mtui.key = "+s.MtuiModKey,
 		"secure.http_mods = mtui",
 		"",
-	}, "\n")
+	), "\n")
 }
 
 func worldMT(s *agentapi.DesiredServer) string {

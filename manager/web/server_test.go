@@ -3,6 +3,7 @@ package web_test
 import (
 	"context"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	agentclient "github.com/luanti-hosting/luanti-hosting/agent/client"
@@ -14,6 +15,20 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// registeredRelay creates a relay with ports 40000-40009 and registers it, so
+// nodes behind it accept servers.
+func registeredRelay(t *testing.T, c *core.Core, name string) *types.Relay {
+	r, token, err := c.CreateRelay(&core.RelaySettings{
+		Name: name, PortRangeStart: 40000, PortRangeEnd: 40009, TunnelPort: 7400, ACMEEmail: "ops@example.org",
+	}, "admin")
+	require.NoError(t, err)
+	_, err = c.RegisterRelay(&agentapi.RelayRegisterRequest{
+		RelayID: r.ID, RegistrationToken: token, TunnelCertFingerprint: strings.Repeat("ab", 32),
+	}, "198.51.100.7")
+	require.NoError(t, err)
+	return r
+}
 
 func loggedIn(t *testing.T, srv *httptest.Server, name string) *client {
 	c := newClient(t, srv)
@@ -39,7 +54,8 @@ func TestServerLifecycleOverHTTP(t *testing.T) {
 	bob := loggedIn(t, srv, "bob")
 
 	// a registered node, with the real agent client
-	node, token, err := api.Core().CreateNode(&core.NodeSettings{Name: "n1", MaxServers: 5, PortRangeStart: 30000, PortRangeEnd: 30009}, "admin")
+	r := registeredRelay(t, api.Core(), "relay-1")
+	node, token, err := api.Core().CreateNode(&core.NodeSettings{Name: "n1", MaxServers: 5, RelayID: r.ID}, "admin")
 	require.NoError(t, err)
 	agent := agentclient.New(srv.URL)
 	reg, err := agent.Register(ctx, &agentapi.RegisterRequest{AgentID: node.ID, RegistrationToken: token})
@@ -60,8 +76,10 @@ func TestServerLifecycleOverHTTP(t *testing.T) {
 	view := &web.ServerView{}
 	require.Equal(t, 200, alice.do("POST", "/api/servers", map[string]any{"name": "World", "dns_name": "world"}, view))
 	id := view.Server.ID
-	assert.Equal(t, "world.luanti.example:30000", view.Address.GameAddress)
+	assert.Equal(t, "world.luanti.example:40000", view.Address.GameAddress)
+	assert.Equal(t, "https://world.luanti.example/", view.Address.UIURL)
 	assert.Equal(t, "n1", view.NodeName)
+	assert.Equal(t, "relay-1", view.RelayName)
 	stored, err := repos.ServerRepo.GetByID(id)
 	require.NoError(t, err)
 	require.NotEmpty(t, stored.JWTKey)

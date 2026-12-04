@@ -1,8 +1,8 @@
 <script setup lang="ts">
-// edits node settings; the name is only editable on create
-import type { NodeSettings } from "../types";
+// edits node settings; the name and the relay are only editable on create
+import type { NodeSettings, RelaySummary } from "../types";
 
-defineProps<{ create: boolean }>();
+defineProps<{ create: boolean, relays?: RelaySummary[] }>();
 const n = defineModel<NodeSettings>({ required: true });
 </script>
 
@@ -22,13 +22,19 @@ const n = defineModel<NodeSettings>({ required: true });
 			<input class="form-control" type="number" min="0" v-model.number="n.max_servers">
 			<div class="form-text">0 drains the node: it keeps its servers but gets no new ones.</div>
 		</div>
-		<div class="col-md-4">
-			<label class="form-label">Port range start</label>
-			<input class="form-control" type="number" min="1024" max="65535" v-model.number="n.port_range_start">
-		</div>
-		<div class="col-md-4">
-			<label class="form-label">Port range end</label>
-			<input class="form-control" type="number" min="1024" max="65535" v-model.number="n.port_range_end">
+		<div class="col-md-8" v-if="create">
+			<label class="form-label">Relay</label>
+			<select class="form-select" v-model="n.relay_id" required>
+				<option value="" disabled>Choose a relay</option>
+				<option v-for="r in relays" :key="r.id" :value="r.id" :disabled="r.state == 'DISABLED'">
+					{{r.name}} ({{r.state}}, {{r.route_count}} / {{r.port_range_end - r.port_range_start + 1}} ports used)
+				</option>
+			</select>
+			<div class="form-text">
+				Players reach the node's servers only through its relay. The node needs no public address
+				and no open ports.
+				<router-link to="/admin/relays/create" v-if="relays && relays.length == 0">Create a relay first.</router-link>
+			</div>
 		</div>
 	</div>
 </template>

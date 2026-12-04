@@ -5,8 +5,9 @@ The architecture plan and implementation progress: [plans/luanti-hosting-archite
 
 - `cmd/manager`, `manager/`: web UI, user/admin API, agent API (PostgreSQL)
 - `cmd/agent`, `agent/`: runs on each docker node, pulls desired state from the manager
-- `cmd/relay`, `relay/`: public entry point for nodes behind NAT: forwards game traffic (UDP) and
-  mtui (HTTP, behind Traefik) through a mutual-TLS tunnel the node's agent opens
+- `cmd/relay`, `relay/`: the only public entry point: forwards game traffic (UDP) and mtui (HTTP,
+  behind Traefik) through a mutual-TLS tunnel the node's agent opens. Every node is behind a relay
+  and publishes no ports.
 - `agentapi/`: shared REST contracts (manager <-> agent, manager <-> relay)
 - `tunnelproto/`: wire format of the agent <-> relay tunnel
 
@@ -14,10 +15,10 @@ The architecture plan and implementation progress: [plans/luanti-hosting-archite
 
 ```sh
 docker compose up                          # postgres + manager on :8080
-docker compose --profile agent up agent    # local agent (needs AGENT_ID/AGENT_TOKEN)
 docker compose --profile relay up relay traefik  # local relay + traefik (needs RELAY_ID/RELAY_TOKEN;
                                                  # create it as "dev", public ports 40000-40009)
-scripts/e2e-relay.sh up                    # end-to-end check of a relayed node, own compose project
+docker compose --profile agent up agent    # local agent (needs AGENT_ID/AGENT_TOKEN of a node behind "dev")
+scripts/e2e-relay.sh up                    # end-to-end check: relay, node, server; own compose project
 scripts/e2e-relay.sh down                  # ... and its cleanup
 docker compose run --rm integration-test   # tests against postgres
 ```

@@ -28,6 +28,11 @@ type gameServer struct {
 	http *httptest.Server
 }
 
+func (g *gameServer) target() tunnel.Target {
+	addr := "127.0.0.1:" + strconv.Itoa(g.port)
+	return tunnel.Target{Engine: addr, UI: addr}
+}
+
 func newGameServer(t *testing.T, name string) *gameServer {
 	for range 20 {
 		ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -133,7 +138,7 @@ func freeUDP(t *testing.T) int {
 func newAgent(t *testing.T) (*tunnel.Client, string) {
 	cert, err := tunnelproto.GenerateCert("agent")
 	require.NoError(t, err)
-	c := tunnel.New(cert, "127.0.0.1")
+	c := tunnel.New(cert)
 	c.Keepalive = 50 * time.Millisecond
 	c.MinBackoff = 20 * time.Millisecond
 	c.MaxBackoff = 100 * time.Millisecond
@@ -184,17 +189,17 @@ func TestTunnelEndToEnd(t *testing.T) {
 	pub1, pub2 := freeUDP(t), freeUDP(t)
 	r.tunnel.SetNodes([]agentapi.RelayNode{{NodeID: "n1", CertFingerprint: agentFP}})
 	st := r.udp.Apply([]agentapi.UDPRoute{
-		{ServerID: "s1", PublicPort: pub1, NodeID: "n1", TargetPort: g1.port},
-		{ServerID: "s2", PublicPort: pub2, NodeID: "n1", TargetPort: g2.port},
+		{ServerID: "s1", PublicPort: pub1, NodeID: "n1"},
+		{ServerID: "s2", PublicPort: pub2, NodeID: "n1"},
 	})
 	require.Equal(t, "OK", st[0].State)
 	r.proxy.SetRoutes([]agentapi.HTTPRoute{
-		{ServerID: "s1", FQDN: "one.example.org", NodeID: "n1", TargetPort: g1.port},
-		{ServerID: "s2", FQDN: "two.example.org", NodeID: "n1", TargetPort: g2.port},
+		{ServerID: "s1", FQDN: "one.example.org", NodeID: "n1"},
+		{ServerID: "s2", FQDN: "two.example.org", NodeID: "n1"},
 	})
 
 	assert.Equal(t, &agentapi.TunnelInfo{}, agent.Info())
-	agent.Apply(r.desired(), map[string]int{"s1": g1.port, "s2": g2.port})
+	agent.Apply(r.desired(), map[string]tunnel.Target{"s1": g1.target(), "s2": g2.target()})
 	require.Eventually(t, func() bool { return r.connected("n1") && agent.Info().Connected }, 5*time.Second, 10*time.Millisecond)
 	assert.NotZero(t, agent.Info().Since)
 
@@ -230,7 +235,7 @@ func TestTunnelEndToEnd(t *testing.T) {
 
 	// a server the agent no longer runs is refused, even if the relay still routes it
 	// (a new stream: open ones end when the server's mtui container goes)
-	agent.Apply(r.desired(), map[string]int{"s1": g1.port})
+	agent.Apply(r.desired(), map[string]tunnel.Target{"s1": g1.target()})
 	r.proxy.Close()
 	code, body = httpGet(t, r, "two.example.org")
 	assert.Equal(t, 502, code)
@@ -254,12 +259,12 @@ func TestTunnelReconnects(t *testing.T) {
 	port := r.port
 	agent, agentFP := newAgent(t)
 	pub := freeUDP(t)
-	routes := []agentapi.UDPRoute{{ServerID: "s1", PublicPort: pub, NodeID: "n1", TargetPort: g.port}}
+	routes := []agentapi.UDPRoute{{ServerID: "s1", PublicPort: pub, NodeID: "n1"}}
 	nodes := []agentapi.RelayNode{{NodeID: "n1", CertFingerprint: agentFP}}
 	r.tunnel.SetNodes(nodes)
 	r.udp.Apply(routes)
 
-	agent.Apply(r.desired(), map[string]int{"s1": g.port})
+	agent.Apply(r.desired(), map[string]tunnel.Target{"s1": g.target()})
 	require.Eventually(t, func() bool { return r.connected("n1") }, 5*time.Second, 10*time.Millisecond)
 	assert.Equal(t, "g:1", roundTrip(t, player(t, pub), "1"))
 
@@ -279,7 +284,7 @@ func TestTunnelKeyRotation(t *testing.T) {
 	agent, agentFP := newAgent(t)
 	r.tunnel.SetNodes([]agentapi.RelayNode{{NodeID: "n1", CertFingerprint: agentFP}})
 	r.proxy.SetRoutes([]agentapi.HTTPRoute{{ServerID: "s1", FQDN: "one.example.org", NodeID: "n1"}})
-	ports := map[string]int{"s1": g.port}
+	ports := map[string]tunnel.Target{"s1": g.target()}
 
 	// the agent refuses a relay whose certificate does not match the pin
 	wrong := r.desired()
@@ -322,8 +327,8 @@ func TestForgedDatagramsDoNotReachTheEngine(t *testing.T) {
 	agent, agentFP := newAgent(t)
 	pub := freeUDP(t)
 	r.tunnel.SetNodes([]agentapi.RelayNode{{NodeID: "n1", CertFingerprint: agentFP}})
-	r.udp.Apply([]agentapi.UDPRoute{{ServerID: "s1", PublicPort: pub, NodeID: "n1", TargetPort: g.port}})
-	agent.Apply(r.desired(), map[string]int{"s1": g.port})
+	r.udp.Apply([]agentapi.UDPRoute{{ServerID: "s1", PublicPort: pub, NodeID: "n1"}})
+	agent.Apply(r.desired(), map[string]tunnel.Target{"s1": g.target()})
 	require.Eventually(t, func() bool { return r.connected("n1") }, 5*time.Second, 10*time.Millisecond)
 	p := player(t, pub)
 	assert.Equal(t, "g:ok", roundTrip(t, p, "ok"))

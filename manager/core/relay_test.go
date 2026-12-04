@@ -1,14 +1,12 @@
 package core_test
 
 import (
-	"context"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/luanti-hosting/luanti-hosting/agentapi"
 	"github.com/luanti-hosting/luanti-hosting/manager/core"
-	"github.com/luanti-hosting/luanti-hosting/manager/dns"
 	"github.com/luanti-hosting/luanti-hosting/manager/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -23,7 +21,7 @@ var (
 func relaySettings(name string) *core.RelaySettings {
 	return &core.RelaySettings{
 		Name: name, PortRangeStart: 40000, PortRangeEnd: 40009, TunnelPort: 7400,
-		HTTPEnabled: true, ACMEEmail: "admin@example.org",
+		ACMEEmail: "admin@example.org",
 	}
 }
 
@@ -56,8 +54,8 @@ func TestCreateRelayValidation(t *testing.T) {
 		{Name: "ok", PortRangeStart: 80, PortRangeEnd: 90, TunnelPort: 7400},
 		{Name: "ok", PortRangeStart: 40010, PortRangeEnd: 40000, TunnelPort: 7400},
 		{Name: "ok", PortRangeStart: 40000, PortRangeEnd: 40009, TunnelPort: 80},
-		{Name: "ok", PortRangeStart: 40000, PortRangeEnd: 40009, TunnelPort: 40005},                   // inside the range
-		{Name: "ok", PortRangeStart: 40000, PortRangeEnd: 40009, TunnelPort: 7400, HTTPEnabled: true}, // no acme email
+		{Name: "ok", PortRangeStart: 40000, PortRangeEnd: 40009, TunnelPort: 40005}, // inside the range
+		{Name: "ok", PortRangeStart: 40000, PortRangeEnd: 40009, TunnelPort: 7400},  // no acme email
 		{Name: "ok", PortRangeStart: 40000, PortRangeEnd: 40009, TunnelPort: 7400, ACMEEmail: "not an email"},
 		{Name: "ok", PortRangeStart: 40000, PortRangeEnd: 40009, TunnelPort: 7400, ACMEEmail: "a@b\"\n  evil: yes"},
 	} {
@@ -113,24 +111,13 @@ func TestRelayCompose(t *testing.T) {
 	out, err = e.c.RelayCompose(r, token, "")
 	require.NoError(t, err)
 	assert.Contains(t, out, "acme.email=default@example.org")
-
-	// without HTTP there is no traefik
-	r.HTTPEnabled = false
-	out, err = e.c.RelayCompose(r, token, "")
-	require.NoError(t, err)
-	doc.Services = nil
-	require.NoError(t, yaml.Unmarshal([]byte(out), &doc))
-	assert.Contains(t, doc.Services, "relay")
-	assert.NotContains(t, doc.Services, "traefik")
 }
 
 func TestRelayRegistrationAndHeartbeat(t *testing.T) {
 	e := setupServerCore(t)
 	r, token, err := e.c.CreateRelay(relaySettings("relay-1"), e.admin.ID)
 	require.NoError(t, err)
-	n := e.onlineNode(t, "n1", 5, 30000, 30009)
-	_, err = e.c.AssignNodeRelay(n.ID, r.ID, e.admin.ID)
-	require.NoError(t, err)
+	n := e.onlineNodeBehind(t, "n1", 5, r)
 
 	req := &agentapi.RelayRegisterRequest{RelayID: r.ID, RegistrationToken: "wrong", RelayVersion: "1.0", TunnelCertFingerprint: fpRelay}
 	_, err = e.c.RegisterRelay(req, "198.51.100.7")
@@ -230,18 +217,14 @@ func TestRelayRegistrationAndHeartbeat(t *testing.T) {
 func TestNodeCertificateReachesRelay(t *testing.T) {
 	e := setupServerCore(t)
 	r := e.onlineRelay(t, "relay-1", 40000, 40009)
-	n := e.onlineNode(t, "n1", 5, 30000, 30009)
-	direct := e.onlineNode(t, "direct", 5, 30000, 30009)
+	n := e.onlineNodeBehind(t, "n1", 5, r)
+	elsewhere := e.onlineNode(t, "elsewhere", 5, 41000, 41009)
 
-	// a direct node's fingerprint is stored but concerns no relay
+	// another relay's node concerns only that relay
 	relayRev := e.relayRevision(t, r.ID)
-	_, err := e.c.AgentHeartbeat(direct, &agentapi.HeartbeatRequest{TunnelCertFingerprint: fpNode}, "")
+	_, err := e.c.AgentHeartbeat(elsewhere, &agentapi.HeartbeatRequest{TunnelCertFingerprint: fpNode}, "")
 	require.NoError(t, err)
 	assert.Equal(t, relayRev, e.relayRevision(t, r.ID))
-
-	n, err = e.c.AssignNodeRelay(n.ID, r.ID, e.admin.ID)
-	require.NoError(t, err)
-	relayRev = e.relayRevision(t, r.ID)
 
 	// first the relay sees the node without a certificate
 	rds, err := e.c.RelayDesiredState(r.ID)
@@ -280,56 +263,42 @@ func TestRelayPortsAndAssignment(t *testing.T) {
 	e := setupServerCore(t)
 	r1 := e.onlineRelay(t, "relay-1", 40000, 40002) // three ports
 	r2 := e.onlineRelay(t, "relay-2", 41000, 41009)
-	n1 := e.onlineNode(t, "n1", 10, 30000, 30009)
-	n2 := e.onlineNode(t, "n2", 10, 30000, 30009) // same node ports as n1
+	n1 := e.onlineNodeBehind(t, "n1", 10, r1)
+	n2 := e.onlineNodeBehind(t, "n2", 10, r1)
 	create := func(name, nodeID string) (*types.Server, error) {
 		return e.c.CreateServer(e.user.ID, e.user.Name, &core.ServerCreate{Name: name, DNSName: name, NodeID: nodeID})
 	}
 
-	// servers made before the assignment get relay ports with it
+	// a server's port is the lowest free one on its node's relay, across all its nodes
+	nodeRev, relayRev := e.revision(t, n1.ID), e.relayRevision(t, r1.ID)
 	a, err := create("a", n1.ID)
 	require.NoError(t, err)
-	b, err := create("b", n1.ID)
-	require.NoError(t, err)
-	assert.Nil(t, a.RelayID)
-
-	nodeRev, relayRev := e.revision(t, n1.ID), e.relayRevision(t, r1.ID)
-	n1, err = e.c.AssignNodeRelay(n1.ID, r1.ID, e.admin.ID)
-	require.NoError(t, err)
-	assert.Equal(t, &r1.ID, n1.RelayID)
+	assert.Equal(t, r1.ID, a.RelayID)
+	assert.Equal(t, 40000, a.Port)
 	assert.Greater(t, e.revision(t, n1.ID), nodeRev)
 	assert.Greater(t, e.relayRevision(t, r1.ID), relayRev)
-	a, _ = e.repos.ServerRepo.GetByID(a.ID)
-	b, _ = e.repos.ServerRepo.GetByID(b.ID)
-	require.NotNil(t, a.RelayPort)
-	require.NotNil(t, b.RelayPort)
-	assert.Equal(t, 40000, *a.RelayPort)
-	assert.Equal(t, 40001, *b.RelayPort)
-	assert.Equal(t, &r1.ID, a.RelayID)
-
-	// n2's servers share node ports with n1's, but relay ports are unique per relay
+	b, err := create("b", n1.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 40001, b.Port)
 	c1, err := create("c1", n2.ID)
 	require.NoError(t, err)
-	assert.Equal(t, a.Port, c1.Port, "same node port on another node")
-	_, err = e.c.AssignNodeRelay(n2.ID, r1.ID, e.admin.ID)
-	require.NoError(t, err)
-	c1, _ = e.repos.ServerRepo.GetByID(c1.ID)
-	assert.Equal(t, 40002, *c1.RelayPort)
+	assert.Equal(t, 40002, c1.Port)
 
-	// the relay is full now: creating a server there fails, auto placement skips the nodes
+	// the relay is full now: creating a server there fails, auto placement skips its nodes
 	_, err = create("full", n1.ID)
 	assert.ErrorIs(t, err, core.ErrNoCapacity)
-	n3 := e.onlineNode(t, "n3", 10, 30000, 30009)
+	n3 := e.onlineNodeBehind(t, "n3", 10, r2)
 	choices, err := e.c.NodeChoices()
 	require.NoError(t, err)
 	require.Len(t, choices, 1)
 	assert.Equal(t, n3.ID, choices[0].ID)
-	_, err = create("full-too", "")
-	require.NoError(t, err, "placed on the direct node")
+	other, err := create("other", "")
+	require.NoError(t, err, "placed behind the other relay")
+	assert.Equal(t, 41000, other.Port)
 	_, err = e.c.AssignNodeRelay(n3.ID, r1.ID, e.admin.ID)
-	assert.ErrorIs(t, err, core.ErrNoCapacity, "one server, no free relay port")
+	assert.ErrorIs(t, err, core.ErrNoCapacity, "one server, no free port on relay-1")
 	n3, _ = e.repos.NodeRepo.GetByID(n3.ID)
-	assert.Nil(t, n3.RelayID, "nothing changed")
+	assert.Equal(t, r2.ID, n3.RelayID, "nothing changed")
 
 	// the relay's desired state
 	rds, err := e.c.RelayDesiredState(r1.ID)
@@ -337,15 +306,21 @@ func TestRelayPortsAndAssignment(t *testing.T) {
 	assert.Equal(t, 7400, rds.TunnelPort)
 	assert.Len(t, rds.Nodes, 2)
 	assert.ElementsMatch(t, []agentapi.UDPRoute{
-		{ServerID: a.ID, PublicPort: 40000, NodeID: n1.ID, TargetPort: a.Port},
-		{ServerID: b.ID, PublicPort: 40001, NodeID: n1.ID, TargetPort: b.Port},
-		{ServerID: c1.ID, PublicPort: 40002, NodeID: n2.ID, TargetPort: c1.Port},
+		{ServerID: a.ID, PublicPort: 40000, NodeID: n1.ID},
+		{ServerID: b.ID, PublicPort: 40001, NodeID: n1.ID},
+		{ServerID: c1.ID, PublicPort: 40002, NodeID: n2.ID},
 	}, rds.UDPRoutes)
 	assert.ElementsMatch(t, []agentapi.HTTPRoute{
-		{ServerID: a.ID, FQDN: "a.luanti.example", NodeID: n1.ID, TargetPort: a.Port},
-		{ServerID: b.ID, FQDN: "b.luanti.example", NodeID: n1.ID, TargetPort: b.Port},
-		{ServerID: c1.ID, FQDN: "c1.luanti.example", NodeID: n2.ID, TargetPort: c1.Port},
+		{ServerID: a.ID, FQDN: "a.luanti.example", NodeID: n1.ID},
+		{ServerID: b.ID, FQDN: "b.luanti.example", NodeID: n1.ID},
+		{ServerID: c1.ID, FQDN: "c1.luanti.example", NodeID: n2.ID},
 	}, rds.HTTPRoutes)
+	e.cfg.ServerDomainSuffix = ""
+	rds, err = e.c.RelayDesiredState(r1.ID)
+	require.NoError(t, err)
+	assert.Len(t, rds.UDPRoutes, 3)
+	assert.Empty(t, rds.HTTPRoutes, "routing by Host needs a name")
+	e.cfg.ServerDomainSuffix = ".luanti.example"
 
 	// deleting a server announces the change to the relay and drops its route
 	relayRev = e.relayRevision(t, r1.ID)
@@ -363,9 +338,9 @@ func TestRelayPortsAndAssignment(t *testing.T) {
 	require.NoError(t, e.c.ApplyStatus(n1, &agentapi.StatusReport{Servers: []agentapi.ServerStatus{{ID: b.ID, State: agentapi.ServerRemoved}}}))
 	later, err := create("later", n1.ID)
 	require.NoError(t, err)
-	assert.Equal(t, 40001, *later.RelayPort)
+	assert.Equal(t, 40001, later.Port)
 
-	// the relay port range cannot shrink below ports in use, nor swallow the tunnel
+	// the port range cannot shrink below ports in use, nor swallow the tunnel
 	s := relaySettings("relay-1")
 	s.PortRangeEnd = 40001
 	_, err = e.c.UpdateRelay(r1.ID, s, e.admin.ID)
@@ -376,48 +351,55 @@ func TestRelayPortsAndAssignment(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 40005, updated.PortRangeEnd)
 
-	// moving to another relay and back to direct frees the old ports
-	_, err = e.c.AssignNodeRelay(n1.ID, r2.ID, e.admin.ID)
+	// moving a node to another relay gives its servers new ports there and
+	// frees the old ones; the engines restart on them
+	nodeRev, relayRev = e.revision(t, n1.ID), e.relayRevision(t, r1.ID)
+	relay2Rev := e.relayRevision(t, r2.ID)
+	n1, err = e.c.AssignNodeRelay(n1.ID, r2.ID, e.admin.ID)
 	require.NoError(t, err)
+	assert.Equal(t, r2.ID, n1.RelayID)
+	assert.Greater(t, e.revision(t, n1.ID), nodeRev)
+	assert.Greater(t, e.relayRevision(t, r1.ID), relayRev)
+	assert.Greater(t, e.relayRevision(t, r2.ID), relay2Rev)
 	a, _ = e.repos.ServerRepo.GetByID(a.ID)
-	assert.Equal(t, &r2.ID, a.RelayID)
-	assert.Equal(t, 41000, *a.RelayPort)
+	later, _ = e.repos.ServerRepo.GetByID(later.ID)
+	assert.Equal(t, r2.ID, a.RelayID)
+	assert.ElementsMatch(t, []int{41001, 41002}, []int{a.Port, later.Port})
+	ds, err := e.c.DesiredState(n1.ID)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []int{41001, 41002}, []int{ds.Servers[0].Port, ds.Servers[1].Port}, "the agent learns the new ports")
+	rds, err = e.c.RelayDesiredState(r1.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []agentapi.UDPRoute{{ServerID: c1.ID, PublicPort: 40002, NodeID: n2.ID}}, rds.UDPRoutes)
+
+	// there is no going back to direct access
 	_, err = e.c.AssignNodeRelay(n1.ID, "", e.admin.ID)
-	require.NoError(t, err)
-	a, _ = e.repos.ServerRepo.GetByID(a.ID)
-	assert.Nil(t, a.RelayID)
-	assert.Nil(t, a.RelayPort)
-	rds, err = e.c.RelayDesiredState(r2.ID)
-	require.NoError(t, err)
-	assert.Empty(t, rds.UDPRoutes)
+	assert.ErrorAs(t, err, &ve)
 
 	// unknown or disabled relays, unknown nodes
 	_, err = e.c.AssignNodeRelay(n1.ID, "missing", e.admin.ID)
 	assert.ErrorIs(t, err, core.ErrNotFound)
 	_, err = e.c.AssignNodeRelay("missing", r1.ID, e.admin.ID)
 	assert.ErrorIs(t, err, core.ErrNotFound)
-	_, err = e.c.SetRelayDisabled(r2.ID, true, e.admin.ID)
+	_, err = e.c.SetRelayDisabled(r1.ID, true, e.admin.ID)
 	require.NoError(t, err)
-	_, err = e.c.AssignNodeRelay(n1.ID, r2.ID, e.admin.ID)
+	_, err = e.c.AssignNodeRelay(n1.ID, r1.ID, e.admin.ID)
 	assert.ErrorAs(t, err, &ve)
 
 	// a relay with nodes cannot be deleted
-	assert.ErrorIs(t, e.c.DeleteRelay(r1.ID, e.admin.ID), core.ErrRelayHasNodes)
-	require.NoError(t, e.c.DeleteRelay(r2.ID, e.admin.ID))
-	assert.ErrorIs(t, e.c.DeleteRelay(r2.ID, e.admin.ID), core.ErrNotFound)
+	assert.ErrorIs(t, e.c.DeleteRelay(r2.ID, e.admin.ID), core.ErrRelayHasNodes)
+	empty := e.onlineRelay(t, "relay-3", 42000, 42009)
+	require.NoError(t, e.c.DeleteRelay(empty.ID, e.admin.ID))
+	assert.ErrorIs(t, e.c.DeleteRelay(empty.ID, e.admin.ID), core.ErrNotFound)
 }
 
 func TestRelayStatus(t *testing.T) {
 	e := setupServerCore(t)
 	r := e.onlineRelay(t, "relay-1", 40000, 40009)
 	other := e.onlineRelay(t, "relay-2", 41000, 41009)
-	n := e.onlineNode(t, "n1", 5, 30000, 30009)
-	foreign := e.onlineNode(t, "n2", 5, 30000, 30009)
+	n := e.onlineNodeBehind(t, "n1", 5, r)
+	foreign := e.onlineNodeBehind(t, "n2", 5, other)
 	s, err := e.c.CreateServer(e.user.ID, e.user.Name, &core.ServerCreate{Name: "a", DNSName: "a", NodeID: n.ID})
-	require.NoError(t, err)
-	_, err = e.c.AssignNodeRelay(n.ID, r.ID, e.admin.ID)
-	require.NoError(t, err)
-	_, err = e.c.AssignNodeRelay(foreign.ID, other.ID, e.admin.ID)
 	require.NoError(t, err)
 
 	since := time.Now().Unix()
@@ -455,67 +437,16 @@ func TestRelayStatus(t *testing.T) {
 	gs, _ = e.repos.ServerRepo.GetByID(s.ID)
 	assert.Equal(t, types.RelayRouteOK, gs.RelayState)
 
-	// unassigning clears the tunnel and route status
-	_, err = e.c.AssignNodeRelay(n.ID, "", e.admin.ID)
+	// moving to another relay clears the tunnel and route status
+	require.NoError(t, e.c.ApplyRelayStatus(r, &agentapi.RelayStatusReport{
+		Nodes: []agentapi.TunnelState{{NodeID: n.ID, Connected: true, Since: since}},
+	}))
+	_, err = e.c.AssignNodeRelay(n.ID, other.ID, e.admin.ID)
 	require.NoError(t, err)
 	gs, _ = e.repos.ServerRepo.GetByID(s.ID)
 	assert.Empty(t, gs.RelayState)
-}
-
-func TestRelayedServerAddressAndDNS(t *testing.T) {
-	e := setupServerCore(t)
-	mem := &dns.Memory{}
-	e.c.SetDNSProvider(mem)
-	ctx := context.Background()
-
-	r := e.onlineRelay(t, "relay-1", 40000, 40009)
-	require.NoError(t, e.repos.RelayRepo.UpdateColumns(r.ID, map[string]any{"public_ipv6": "2001:db8::7"}))
-	r, _ = e.repos.RelayRepo.GetByID(r.ID)
-	n := e.onlineNode(t, "n1", 5, 30000, 30009)
-	direct := e.onlineNode(t, "n2", 5, 30000, 30009)
-	_, err := e.c.AssignNodeRelay(n.ID, r.ID, e.admin.ID)
-	require.NoError(t, err)
-	s, err := e.c.CreateServer(e.user.ID, e.user.Name, &core.ServerCreate{Name: "w", DNSName: "world", NodeID: n.ID})
-	require.NoError(t, err)
-	ds, err := e.c.CreateServer(e.user.ID, e.user.Name, &core.ServerCreate{Name: "d", DNSName: "direct", NodeID: direct.ID})
-	require.NoError(t, err)
-
-	a := e.c.ServerAddress(s, n, r)
-	assert.True(t, a.Relayed)
-	assert.Equal(t, 40000, a.Port)
-	assert.Equal(t, "world.luanti.example:40000", a.GameAddress)
-	assert.Equal(t, "https://world.luanti.example/", a.UIURL)
-	assert.False(t, e.c.ServerAddress(ds, direct, nil).Relayed)
-
-	r.HTTPEnabled = false
-	assert.Empty(t, e.c.ServerAddress(s, n, r).UIURL, "no mtui without HTTP routing")
-	r.HTTPEnabled = true
-	e.cfg.ServerDomainSuffix = ""
-	a = e.c.ServerAddress(s, n, r)
-	assert.Equal(t, "198.51.100.7:40000", a.GameAddress, "the relay's address, not the node's")
-	assert.Empty(t, a.UIURL, "https needs a name")
-	e.cfg.ServerDomainSuffix = ".luanti.example"
-
-	// relayed servers resolve to the relay
-	require.NoError(t, e.c.ReconcileDNS(ctx))
-	records, err := mem.List(ctx)
-	require.NoError(t, err)
-	assert.ElementsMatch(t, []dns.Record{
-		{Name: "n1.node.luanti.example", Type: dns.TypeA, Value: "203.0.113.1"},
-		{Name: "n2.node.luanti.example", Type: dns.TypeA, Value: "203.0.113.1"},
-		{Name: "relay-1.relay.luanti.example", Type: dns.TypeA, Value: "198.51.100.7"},
-		{Name: "relay-1.relay.luanti.example", Type: dns.TypeAAAA, Value: "2001:db8::7"},
-		{Name: "world.luanti.example", Type: dns.TypeCNAME, Value: "relay-1.relay.luanti.example"},
-		{Name: "direct.luanti.example", Type: dns.TypeCNAME, Value: "n2.node.luanti.example"},
-	}, records)
-
-	// back to direct: the CNAME follows the node again
-	_, err = e.c.AssignNodeRelay(n.ID, "", e.admin.ID)
-	require.NoError(t, err)
-	require.NoError(t, e.c.ReconcileDNS(ctx))
-	records, err = mem.List(ctx)
-	require.NoError(t, err)
-	assert.Contains(t, records, dns.Record{Name: "world.luanti.example", Type: dns.TypeCNAME, Value: "n1.node.luanti.example"})
+	gn, _ = e.repos.NodeRepo.GetByID(n.ID)
+	assert.False(t, gn.TunnelConnected)
 }
 
 func TestRelayTokenRotation(t *testing.T) {

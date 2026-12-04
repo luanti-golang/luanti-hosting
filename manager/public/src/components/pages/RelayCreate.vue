@@ -7,8 +7,7 @@ import ComposeFile from "../ComposeFile.vue";
 import PageHeader from "../PageHeader.vue";
 
 const relay = ref<RelaySettings>({
-	name: "", alias: "", port_range_start: 30000, port_range_end: 30999, tunnel_port: 7400,
-	http_enabled: true, acme_email: ""
+	name: "", alias: "", port_range_start: 30000, port_range_end: 30999, tunnel_port: 7400, acme_email: ""
 });
 const result = ref<RelayInstall | null>(null);
 
@@ -18,7 +17,7 @@ async function create() {
 </script>
 
 <template>
-	<PageHeader title="Create relay" icon="fa-tower-broadcast" subtitle="Register a host that forwards traffic to nodes behind NAT"/>
+	<PageHeader title="Create relay" icon="fa-tower-broadcast" subtitle="Register a public host that players reach the servers through"/>
 	<form @submit.prevent="create" v-if="!result" class="card">
 		<div class="card-body">
 			<RelayForm v-model="relay" :create="true"/>

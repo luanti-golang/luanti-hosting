@@ -13,8 +13,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// relayID is the relay every node of the node tests is behind.
+var relayID string
+
 func nodeSettings(name string) *core.NodeSettings {
-	return &core.NodeSettings{Name: name, MaxServers: 5, PortRangeStart: 30000, PortRangeEnd: 30099}
+	return &core.NodeSettings{Name: name, MaxServers: 5, RelayID: relayID}
 }
 
 func setupNodeCore(t *testing.T) (*core.Core, *db.Repositories, *types.User) {
@@ -22,29 +25,45 @@ func setupNodeCore(t *testing.T) (*core.Core, *db.Repositories, *types.User) {
 	c := core.New(repos, &types.Config{BaseURL: "https://hosting.example", AgentImage: "ghcr.io/x/agent:1"})
 	admin, err := c.CreateUser("admin", "", "", types.UserTypeLocal)
 	require.NoError(t, err)
+	r, _, err := c.CreateRelay(relaySettings("relay-1"), admin.ID)
+	require.NoError(t, err)
+	relayID = r.ID
 	return c, repos, admin
 }
 
 func TestCreateNodeValidation(t *testing.T) {
-	c, _, admin := setupNodeCore(t)
+	c, repos, admin := setupNodeCore(t)
+	disabled, _, err := c.CreateRelay(relaySettings("relay-off"), admin.ID)
+	require.NoError(t, err)
+	_, err = c.SetRelayDisabled(disabled.ID, true, admin.ID)
+	require.NoError(t, err)
 
 	for _, s := range []*core.NodeSettings{
-		{Name: "Upper", PortRangeStart: 30000, PortRangeEnd: 30001},
-		{Name: "-dash", PortRangeStart: 30000, PortRangeEnd: 30001},
-		{Name: "ok", PortRangeStart: 80, PortRangeEnd: 90},
-		{Name: "ok", PortRangeStart: 30010, PortRangeEnd: 30000},
-		{Name: "ok", MaxServers: -1, PortRangeStart: 30000, PortRangeEnd: 30001},
+		{Name: "Upper", RelayID: relayID},
+		{Name: "-dash", RelayID: relayID},
+		{Name: "ok", MaxServers: -1, RelayID: relayID},
+		{Name: "ok"},                       // no relay
+		{Name: "ok", RelayID: "missing"},   // unknown relay
+		{Name: "ok", RelayID: disabled.ID}, // disabled relay
 	} {
 		_, _, err := c.CreateNode(s, admin.ID)
 		var ve *core.ValidationError
 		assert.ErrorAs(t, err, &ve, "%+v", s)
 	}
 
+	relayRev := func() int64 {
+		r, err := repos.RelayRepo.GetByID(relayID)
+		require.NoError(t, err)
+		return r.DesiredRevision
+	}
+	rev := relayRev()
 	n, token, err := c.CreateNode(nodeSettings("node-1"), admin.ID)
 	require.NoError(t, err)
 	assert.Equal(t, types.NodeStateCreated, n.State)
 	assert.Len(t, token, 64)
 	assert.NotContains(t, n.RegistrationTokenHash, token)
+	assert.Equal(t, relayID, n.RelayID)
+	assert.Greater(t, relayRev(), rev, "the relay learns the node")
 
 	_, _, err = c.CreateNode(nodeSettings("node-1"), admin.ID)
 	var ve *core.ValidationError
@@ -54,7 +73,8 @@ func TestCreateNodeValidation(t *testing.T) {
 	assert.Contains(t, cmd, "-e AGENT_ID="+n.ID)
 	assert.Contains(t, cmd, "-e AGENT_TOKEN="+token)
 	assert.Contains(t, cmd, "MANAGER_URL=https://hosting.example")
-	assert.Contains(t, cmd, "--add-host host.docker.internal:host-gateway")
+	assert.NotContains(t, cmd, "--add-host", "the agent reaches nothing on the host")
+	assert.NotContains(t, cmd, " -p ", "and publishes nothing")
 }
 
 func TestAgentRegistration(t *testing.T) {
@@ -105,7 +125,7 @@ func TestHeartbeatAndOffline(t *testing.T) {
 	c, repos, admin := setupNodeCore(t)
 	n, token, err := c.CreateNode(nodeSettings("node-1"), admin.ID)
 	require.NoError(t, err)
-	secret, err := c.RegisterAgent(&agentapi.RegisterRequest{AgentID: n.ID, RegistrationToken: token, IPv4: "198.51.100.1"}, "")
+	secret, err := c.RegisterAgent(&agentapi.RegisterRequest{AgentID: n.ID, RegistrationToken: token}, "198.51.100.1")
 	require.NoError(t, err)
 
 	// goes offline without heartbeat
@@ -116,7 +136,7 @@ func TestHeartbeatAndOffline(t *testing.T) {
 	// a heartbeat brings it back and returns the revision
 	auth, err := c.AuthenticateAgent(n.ID, secret)
 	require.NoError(t, err)
-	resp, err := c.AgentHeartbeat(auth, &agentapi.HeartbeatRequest{AgentVersion: "1.1", IPv6: "2001:db8::1"}, "")
+	resp, err := c.AgentHeartbeat(auth, &agentapi.HeartbeatRequest{AgentVersion: "1.1"}, "2001:db8::1")
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), resp.DesiredRevision)
 	stored, _ = repos.NodeRepo.GetByID(n.ID)
@@ -164,23 +184,25 @@ func TestUpdateAndDeleteNode(t *testing.T) {
 	n, _, err := c.CreateNode(nodeSettings("node-1"), admin.ID)
 	require.NoError(t, err)
 
-	require.NoError(t, repos.ServerRepo.Insert(&types.Server{UserID: admin.ID, NodeID: n.ID, Name: "s", DNSName: "s", Port: 30050,
+	require.NoError(t, repos.ServerRepo.Insert(&types.Server{UserID: admin.ID, NodeID: n.ID, RelayID: n.RelayID, Name: "s", DNSName: "s", Port: 40005,
 		EngineVersion: "x", UIVersion: "x", JWTKey: "x", MtuiModKey: "x"}))
 
-	// the name is fixed, the range must keep port 30050
+	// the name and the relay are fixed here
+	other, _, err := c.CreateRelay(relaySettings("relay-2"), admin.ID)
+	require.NoError(t, err)
 	s := nodeSettings("renamed")
 	s.Alias = "Main node"
-	s.PortRangeStart, s.PortRangeEnd = 30000, 30040
-	_, err = c.UpdateNode(n.ID, s)
+	s.MaxServers = 8
+	s.RelayID = other.ID
+	_, err = c.UpdateNode(n.ID, &core.NodeSettings{Name: "x", MaxServers: -1})
 	var ve *core.ValidationError
 	assert.ErrorAs(t, err, &ve)
-
-	s.PortRangeEnd = 30060
 	updated, err := c.UpdateNode(n.ID, s)
 	require.NoError(t, err)
 	assert.Equal(t, "node-1", updated.Name)
 	assert.Equal(t, "Main node", updated.Alias)
-	assert.Equal(t, 30060, updated.PortRangeEnd)
+	assert.Equal(t, 8, updated.MaxServers)
+	assert.Equal(t, relayID, updated.RelayID, "moving goes through AssignNodeRelay")
 
 	assert.ErrorIs(t, c.DeleteNode(n.ID, admin.ID), core.ErrNodeHasServers)
 	servers, _ := repos.ServerRepo.GetByNodeID(n.ID)

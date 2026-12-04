@@ -4,7 +4,6 @@ package docker
 import (
 	"context"
 	"fmt"
-	"strconv"
 
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/luanti-hosting/luanti-hosting/agentapi"
@@ -79,6 +78,27 @@ func (d *Docker) EnsureNetwork(ctx context.Context, name string) error {
 	return nil
 }
 
+// ConnectContainer attaches a container to a network unless it is attached
+// already. The agent attaches its own container to the luanti network, so it
+// reaches the servers' engines and mtuis by container name.
+func (d *Docker) ConnectContainer(ctx context.Context, networkName, container string) error {
+	res, err := d.cli.ContainerInspect(ctx, container, client.ContainerInspectOptions{})
+	if err != nil {
+		return fmt.Errorf("inspect %s: %w", container, err)
+	}
+	if res.Container.NetworkSettings != nil {
+		if _, ok := res.Container.NetworkSettings.Networks[networkName]; ok {
+			return nil
+		}
+	}
+	_, err = d.cli.NetworkConnect(ctx, networkName, client.NetworkConnectOptions{Container: res.Container.ID})
+	if err != nil && !cerrdefs.IsConflict(err) {
+		return fmt.Errorf("connect %s to network %s: %w", container, networkName, err)
+	}
+	logrus.WithFields(logrus.Fields{"container": container, "network": networkName}).Info("connected the agent to the network")
+	return nil
+}
+
 // RemoveNetwork deletes a network; a missing one is no error.
 func (d *Docker) RemoveNetwork(ctx context.Context, name string) error {
 	_, err := d.cli.NetworkRemove(ctx, name, client.NetworkRemoveOptions{})
@@ -117,20 +137,15 @@ func (d *Docker) ListManaged(ctx context.Context) ([]agentapi.ManagedContainer, 
 	return list, nil
 }
 
-// Port publishes a container port on the host.
-type Port struct {
-	Host      int
-	Container int
-	Proto     string // tcp | udp
-}
-
 // Mount binds a host directory into a container.
 type Mount struct {
 	Source string
 	Target string
 }
 
-// ContainerSpec is everything the agent sets on a container it creates.
+// ContainerSpec is everything the agent sets on a container it creates. It
+// publishes no ports: players reach the containers only through the relay
+// tunnel, which the agent serves from inside the luanti network.
 type ContainerSpec struct {
 	Name     string
 	Hostname string
@@ -140,7 +155,6 @@ type ContainerSpec struct {
 	Env      []string
 	Labels   map[string]string
 	Mounts   []Mount
-	Ports    []Port
 	Network  string
 }
 
@@ -199,16 +213,6 @@ func (d *Docker) Inspect(ctx context.Context, name string) (*ContainerInfo, erro
 
 // Run creates and starts a container with restart policy unless-stopped.
 func (d *Docker) Run(ctx context.Context, spec *ContainerSpec) error {
-	exposed := network.PortSet{}
-	bindings := network.PortMap{}
-	for _, p := range spec.Ports {
-		cp, err := network.ParsePort(fmt.Sprintf("%d/%s", p.Container, p.Proto))
-		if err != nil {
-			return err
-		}
-		exposed[cp] = struct{}{}
-		bindings[cp] = append(bindings[cp], network.PortBinding{HostPort: strconv.Itoa(p.Host)})
-	}
 	mounts := make([]mount.Mount, 0, len(spec.Mounts))
 	for _, m := range spec.Mounts {
 		mounts = append(mounts, mount.Mount{Type: mount.TypeBind, Source: m.Source, Target: m.Target})
@@ -217,17 +221,15 @@ func (d *Docker) Run(ctx context.Context, spec *ContainerSpec) error {
 	res, err := d.cli.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Name: spec.Name,
 		Config: &container.Config{
-			Hostname:     spec.Hostname,
-			Image:        spec.Image,
-			User:         spec.User,
-			Cmd:          spec.Cmd,
-			Env:          spec.Env,
-			Labels:       spec.Labels,
-			ExposedPorts: exposed,
+			Hostname: spec.Hostname,
+			Image:    spec.Image,
+			User:     spec.User,
+			Cmd:      spec.Cmd,
+			Env:      spec.Env,
+			Labels:   spec.Labels,
 		},
 		HostConfig: &container.HostConfig{
 			Mounts:        mounts,
-			PortBindings:  bindings,
 			RestartPolicy: container.RestartPolicy{Name: container.RestartPolicyUnlessStopped},
 			NetworkMode:   container.NetworkMode(spec.Network),
 		},

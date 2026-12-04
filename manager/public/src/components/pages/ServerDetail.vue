@@ -126,10 +126,10 @@ onUnmounted(() => clearInterval(timer));
 								<i class="fa" :class="copied ? 'fa-check' : 'fa-copy'"></i>
 							</button>
 						</div>
-						<span class="text-body-secondary" v-else>known once the node has registered</span>
+						<span class="text-body-secondary" v-else>known once the relay has registered</span>
 						<div class="text-body-secondary small mt-3 mb-1">mtui</div>
 						<a :href="view.address.ui_url" target="_blank" rel="noopener" v-if="view.address.ui_url">{{view.address.ui_url}}</a>
-						<span v-else>-</span>
+						<span class="text-body-secondary" v-else>- (needs a domain name)</span>
 					</div>
 				</div>
 				<div class="card mt-3">
@@ -156,7 +156,7 @@ onUnmounted(() => clearInterval(timer));
 								<td>
 									{{view.relay_name}} <span class="text-body-secondary">({{view.relay_state}})</span>
 									<div class="text-body-secondary small">
-										Players connect through the relay on UDP port {{server.relay_port}}.
+										Players connect through the relay on UDP port {{server.port}}.
 									</div>
 								</td>
 							</tr>

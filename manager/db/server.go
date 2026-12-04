@@ -51,13 +51,6 @@ func (r *ServerRepository) CountByNodeID(nodeID string) (int64, error) {
 	return c, r.g.Model(&types.Server{}).Where("node_id = ?", nodeID).Count(&c).Error
 }
 
-// UsedPorts returns the ports taken on a node, in ascending order.
-func (r *ServerRepository) UsedPorts(nodeID string) ([]int, error) {
-	ports := make([]int, 0)
-	err := r.g.Model(&types.Server{}).Where("node_id = ?", nodeID).Order("port").Pluck("port", &ports).Error
-	return ports, err
-}
-
 func (r *ServerRepository) GetByRelayID(relayID string) ([]*types.Server, error) {
 	return FindMulti[types.Server](r.g.Where("relay_id = ?", relayID).Order("created"))
 }
@@ -67,10 +60,10 @@ func (r *ServerRepository) CountByRelayID(relayID string) (int64, error) {
 	return c, r.g.Model(&types.Server{}).Where("relay_id = ?", relayID).Count(&c).Error
 }
 
-// UsedRelayPorts returns the relay ports taken on a relay, in ascending order.
-func (r *ServerRepository) UsedRelayPorts(relayID string) ([]int, error) {
+// UsedPorts returns the public ports taken on a relay, in ascending order.
+func (r *ServerRepository) UsedPorts(relayID string) ([]int, error) {
 	ports := make([]int, 0)
-	err := r.g.Model(&types.Server{}).Where("relay_id = ?", relayID).Order("relay_port").Pluck("relay_port", &ports).Error
+	err := r.g.Model(&types.Server{}).Where("relay_id = ?", relayID).Order("port").Pluck("port", &ports).Error
 	return ports, err
 }
 

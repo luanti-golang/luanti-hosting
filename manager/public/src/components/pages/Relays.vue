@@ -18,7 +18,7 @@ onMounted(async () => {
 </script>
 
 <template>
-	<PageHeader title="Relays" icon="fa-tower-broadcast" subtitle="Hosts with a public address that forward traffic to nodes behind NAT">
+	<PageHeader title="Relays" icon="fa-tower-broadcast" subtitle="Public hosts that players reach every server through">
 		<template #actions>
 			<router-link to="/admin/relays/create" class="btn btn-primary">
 				<i class="fa fa-plus"></i> Create relay

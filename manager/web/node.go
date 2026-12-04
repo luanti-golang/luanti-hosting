@@ -11,7 +11,7 @@ import (
 
 type NodeDetail struct {
 	Node    *types.Node     `json:"node"`
-	Relay   *types.Relay    `json:"relay"` // nil: direct
+	Relay   *types.Relay    `json:"relay"`
 	Servers []*types.Server `json:"servers"`
 }
 
@@ -54,11 +54,9 @@ func (a *Api) GetNode(w http.ResponseWriter, r *http.Request) {
 	if sendCoreError(w, err) {
 		return
 	}
-	var relay *types.Relay
-	if n.RelayID != nil {
-		if relay, err = a.repos.RelayRepo.GetByID(*n.RelayID); sendCoreError(w, err) {
-			return
-		}
+	relay, err := a.repos.RelayRepo.GetByID(n.RelayID)
+	if sendCoreError(w, err) {
+		return
 	}
 	servers, err := a.repos.ServerRepo.GetByNodeID(id)
 	Send(w, &NodeDetail{Node: n, Relay: relay, Servers: servers}, err)

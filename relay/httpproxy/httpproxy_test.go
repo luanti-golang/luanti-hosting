@@ -71,9 +71,9 @@ func TestProxy(t *testing.T) {
 	p := httpproxy.New(d)
 	defer p.Close()
 	p.SetRoutes([]agentapi.HTTPRoute{
-		{ServerID: "s1", FQDN: "World.example.org", NodeID: "n1", TargetPort: 30000},
-		{ServerID: "s2", FQDN: "other.example.org", NodeID: "n2", TargetPort: 30001},
-		{ServerID: "s3", FQDN: "down.example.org", NodeID: "n3", TargetPort: 30002},
+		{ServerID: "s1", FQDN: "World.example.org", NodeID: "n1"},
+		{ServerID: "s2", FQDN: "other.example.org", NodeID: "n2"},
+		{ServerID: "s3", FQDN: "down.example.org", NodeID: "n3"},
 	})
 	front := httptest.NewServer(p)
 	defer front.Close()
@@ -115,7 +115,7 @@ func TestProxy(t *testing.T) {
 	d.mu.Lock()
 	d.targets["n9/s1"] = b.Listener.Addr().String()
 	d.mu.Unlock()
-	p.SetRoutes([]agentapi.HTTPRoute{{ServerID: "s1", FQDN: "world.example.org", NodeID: "n9", TargetPort: 30000}})
+	p.SetRoutes([]agentapi.HTTPRoute{{ServerID: "s1", FQDN: "world.example.org", NodeID: "n9"}})
 	_, _, hdr = get("world.example.org", "/", nil)
 	assert.Equal(t, "b", hdr.Get("X-Backend"))
 	code, _, _ = get("other.example.org", "/", nil)

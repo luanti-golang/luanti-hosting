@@ -58,20 +58,20 @@ type RelayNode struct {
 	CertFingerprint string `json:"cert_fingerprint"`
 }
 
-// UDPRoute forwards a public UDP port on the relay to a server's engine port.
+// UDPRoute forwards a public UDP port on the relay to a server's engine,
+// through the tunnel of the node it runs on. The agent knows the engine.
 type UDPRoute struct {
 	ServerID   string `json:"server_id"`
 	PublicPort int    `json:"public_port"`
 	NodeID     string `json:"node_id"`
-	TargetPort int    `json:"target_port"`
 }
 
-// HTTPRoute forwards requests for FQDN to a server's mtui port.
+// HTTPRoute forwards requests for FQDN to a server's mtui, through the tunnel
+// of the node it runs on.
 type HTTPRoute struct {
-	ServerID   string `json:"server_id"`
-	FQDN       string `json:"fqdn"`
-	NodeID     string `json:"node_id"`
-	TargetPort int    `json:"target_port"`
+	ServerID string `json:"server_id"`
+	FQDN     string `json:"fqdn"`
+	NodeID   string `json:"node_id"`
 }
 
 // POST {RelayBasePath}/status

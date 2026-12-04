@@ -18,16 +18,12 @@ func (c *Core) TriggerDNS() {
 }
 
 // DesiredDNSRecords lists the records that should exist: A/AAAA
-// {node}.node{suffix} per node and {relay}.relay{suffix} per relay with a known
-// address, and a CNAME {dns_name}{suffix} per server that is not being removed,
-// to its node or, for a relayed server, to its relay.
+// {relay}.relay{suffix} per relay with a known address, and a CNAME
+// {dns_name}{suffix} per server that is not being removed, to its relay. Nodes
+// get no records: nobody connects to them.
 func (c *Core) DesiredDNSRecords() ([]dns.Record, error) {
 	if c.cfg.ServerDomainSuffix == "" {
 		return nil, nil
-	}
-	nodes, err := c.repos.NodeRepo.GetAll()
-	if err != nil {
-		return nil, err
 	}
 	relays, err := c.repos.RelayRepo.GetAll()
 	if err != nil {
@@ -39,19 +35,6 @@ func (c *Core) DesiredDNSRecords() ([]dns.Record, error) {
 	}
 
 	records := []dns.Record{}
-	nodeName := map[string]string{}
-	for _, n := range nodes {
-		fqdn := c.NodeFQDN(n)
-		if n.IPv4 != "" {
-			records = append(records, dns.Record{Name: fqdn, Type: dns.TypeA, Value: n.IPv4})
-		}
-		if n.IPv6 != "" {
-			records = append(records, dns.Record{Name: fqdn, Type: dns.TypeAAAA, Value: n.IPv6})
-		}
-		if n.IPv4 != "" || n.IPv6 != "" {
-			nodeName[n.ID] = fqdn
-		}
-	}
 	relayName := map[string]string{}
 	for _, r := range relays {
 		fqdn := c.RelayFQDN(r)
@@ -66,11 +49,7 @@ func (c *Core) DesiredDNSRecords() ([]dns.Record, error) {
 		}
 	}
 	for _, s := range servers {
-		target := nodeName[s.NodeID]
-		if s.RelayID != nil {
-			// players of a relayed server resolve to the relay, not the node
-			target = relayName[*s.RelayID]
-		}
+		target := relayName[s.RelayID]
 		if target == "" || s.State == types.ServerStateRemoving || s.State == types.ServerStateRemoved {
 			continue
 		}

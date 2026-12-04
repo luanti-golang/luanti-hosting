@@ -29,10 +29,9 @@ var (
 type RelaySettings struct {
 	Name           string `json:"name"`
 	Alias          string `json:"alias"`
-	PortRangeStart int    `json:"port_range_start"` // public UDP ports for relayed servers
+	PortRangeStart int    `json:"port_range_start"` // public UDP ports, one per server
 	PortRangeEnd   int    `json:"port_range_end"`
 	TunnelPort     int    `json:"tunnel_port"` // TCP and UDP port agents connect to
-	HTTPEnabled    bool   `json:"http_enabled"`
 	// ACMEEmail only goes into the generated compose file and is not stored;
 	// empty uses ACME_EMAIL.
 	ACMEEmail string `json:"acme_email"`
@@ -62,15 +61,14 @@ func (c *Core) validateRelaySettings(s *RelaySettings) error {
 	return nil
 }
 
-// acmeEmail picks the email for the compose file and checks that HTTP routing
-// has one: Traefik cannot get certificates without it.
-func (c *Core) acmeEmail(s *RelaySettings, httpEnabled bool) (string, error) {
-	email := s.ACMEEmail
+// acmeEmail picks the email for the compose file. Traefik cannot get
+// certificates for mtui without one.
+func (c *Core) acmeEmail(email string) (string, error) {
 	if email == "" {
 		email = c.cfg.ACMEEmail
 	}
-	if httpEnabled && email == "" {
-		return "", invalid("an acme email is required when HTTP is enabled (or set ACME_EMAIL on the manager)")
+	if email == "" {
+		return "", invalid("an acme email is required (or set ACME_EMAIL on the manager)")
 	}
 	return email, nil
 }
@@ -81,7 +79,7 @@ func (c *Core) CreateRelay(s *RelaySettings, adminID string) (*types.Relay, stri
 	if err := c.validateRelaySettings(s); err != nil {
 		return nil, "", err
 	}
-	if _, err := c.acmeEmail(s, s.HTTPEnabled); err != nil {
+	if _, err := c.acmeEmail(s.ACMEEmail); err != nil {
 		return nil, "", err
 	}
 	existing, err := c.repos.RelayRepo.GetByName(s.Name)
@@ -102,7 +100,6 @@ func (c *Core) CreateRelay(s *RelaySettings, adminID string) (*types.Relay, stri
 		TunnelPort:            s.TunnelPort,
 		PortRangeStart:        s.PortRangeStart,
 		PortRangeEnd:          s.PortRangeEnd,
-		HTTPEnabled:           s.HTTPEnabled,
 		DesiredRevision:       1,
 	}
 	if err = c.repos.RelayRepo.Insert(r); err != nil {
@@ -137,13 +134,13 @@ func (c *Core) UpdateRelay(id string, s *RelaySettings, adminID string) (*types.
 		if r, err = tx.RelayRepo.LockByID(id); err != nil || r == nil {
 			return errOr(err, ErrNotFound)
 		}
-		ports, err := tx.ServerRepo.UsedRelayPorts(id)
+		ports, err := tx.ServerRepo.UsedPorts(id)
 		if err != nil {
 			return err
 		}
 		for _, p := range ports {
 			if p < s.PortRangeStart || p > s.PortRangeEnd {
-				return invalid("relay port %d is in use and must stay inside the range", p)
+				return invalid("port %d is in use and must stay inside the range", p)
 			}
 		}
 		cols := map[string]any{
@@ -151,7 +148,6 @@ func (c *Core) UpdateRelay(id string, s *RelaySettings, adminID string) (*types.
 			"port_range_start": s.PortRangeStart,
 			"port_range_end":   s.PortRangeEnd,
 			"tunnel_port":      s.TunnelPort,
-			"http_enabled":     s.HTTPEnabled,
 		}
 		if err = tx.RelayRepo.UpdateColumns(id, cols); err != nil {
 			return err
@@ -183,8 +179,8 @@ func bumpRelayAndNodes(tx *db.Repositories, relayID string) error {
 }
 
 // bumpNode announces a change to a node's servers: the node's desired state
-// and, when the node is relayed, the relay's. It locks the node row, so the
-// answer to "is it relayed" cannot change underneath it.
+// and its relay's. It locks the node row, so the relay cannot change
+// underneath it.
 func bumpNode(tx *db.Repositories, nodeID string) error {
 	n, err := tx.NodeRepo.LockByID(nodeID)
 	if err != nil || n == nil {
@@ -193,9 +189,7 @@ func bumpNode(tx *db.Repositories, nodeID string) error {
 	if _, err = tx.NodeRepo.IncrementRevision(nodeID); err != nil {
 		return err
 	}
-	if n.RelayID != nil {
-		_, err = tx.RelayRepo.IncrementRevision(*n.RelayID)
-	}
+	_, err = tx.RelayRepo.IncrementRevision(n.RelayID)
 	return err
 }
 
@@ -212,7 +206,7 @@ func (c *Core) RotateRelayToken(id, acmeEmail, adminID string) (*types.Relay, st
 	if r == nil {
 		return nil, "", ErrNotFound
 	}
-	if _, err = c.acmeEmail(&RelaySettings{ACMEEmail: acmeEmail}, r.HTTPEnabled); err != nil {
+	if _, err = c.acmeEmail(acmeEmail); err != nil {
 		return nil, "", err
 	}
 	token := newToken()
@@ -288,15 +282,13 @@ func (c *Core) DeleteRelay(id, adminID string) error {
 }
 
 // RelayCompose is the docker-compose.yml an admin runs on the relay host: the
-// relay and, with HTTP routing, Traefik in front of it. acmeEmail is the
-// address for Traefik's certificates; the registration token is the one-time
-// token from CreateRelay or RotateRelayToken.
+// relay and Traefik in front of it for mtui. acmeEmail is the address for
+// Traefik's certificates; the registration token is the one-time token from
+// CreateRelay or RotateRelayToken.
 func (c *Core) RelayCompose(r *types.Relay, registrationToken, acmeEmail string) (string, error) {
-	if r.HTTPEnabled && acmeEmail == "" {
-		acmeEmail = c.cfg.ACMEEmail
-	}
-	if r.HTTPEnabled && acmeEmail == "" {
-		return "", invalid("an acme email is required when HTTP is enabled (or set ACME_EMAIL on the manager)")
+	acmeEmail, err := c.acmeEmail(acmeEmail)
+	if err != nil {
+		return "", err
 	}
 	q := yamlString
 	var b strings.Builder
@@ -311,9 +303,6 @@ func (c *Core) RelayCompose(r *types.Relay, registrationToken, acmeEmail string)
 	fmt.Fprintf(&b, "      RELAY_ID: %s\n", q(r.ID))
 	fmt.Fprintf(&b, "      RELAY_TOKEN: %s\n", q(registrationToken))
 	fmt.Fprintf(&b, "      TUNNEL_PORT: %s\n", q(strconv.Itoa(r.TunnelPort)))
-	if !r.HTTPEnabled {
-		return b.String(), nil
-	}
 	fmt.Fprintf(&b, "  traefik:\n")
 	fmt.Fprintf(&b, "    image: %s\n", q(TraefikImage))
 	fmt.Fprintf(&b, "    network_mode: host\n")
@@ -546,18 +535,13 @@ func (c *Core) RelayDesiredState(relayID string) (*agentapi.RelayDesiredState, e
 		ds.Nodes = append(ds.Nodes, agentapi.RelayNode{NodeID: n.ID, CertFingerprint: n.TunnelCertFingerprint})
 	}
 	for _, s := range servers {
-		if !active[s.NodeID] || s.RelayPort == nil ||
-			s.State == types.ServerStateRemoving || s.State == types.ServerStateRemoved {
+		if !active[s.NodeID] || s.State == types.ServerStateRemoving || s.State == types.ServerStateRemoved {
 			continue
 		}
-		ds.UDPRoutes = append(ds.UDPRoutes, agentapi.UDPRoute{
-			ServerID: s.ID, PublicPort: *s.RelayPort, NodeID: s.NodeID, TargetPort: s.Port,
-		})
+		ds.UDPRoutes = append(ds.UDPRoutes, agentapi.UDPRoute{ServerID: s.ID, PublicPort: s.Port, NodeID: s.NodeID})
 		// routing by Host needs a name
-		if fqdn := c.ServerFQDN(s); r.HTTPEnabled && fqdn != "" {
-			ds.HTTPRoutes = append(ds.HTTPRoutes, agentapi.HTTPRoute{
-				ServerID: s.ID, FQDN: fqdn, NodeID: s.NodeID, TargetPort: s.Port,
-			})
+		if fqdn := c.ServerFQDN(s); fqdn != "" {
+			ds.HTTPRoutes = append(ds.HTTPRoutes, agentapi.HTTPRoute{ServerID: s.ID, FQDN: fqdn, NodeID: s.NodeID})
 		}
 	}
 	return ds, nil
@@ -623,21 +607,23 @@ func (c *Core) ApplyRelayStatus(r *types.Relay, report *agentapi.RelayStatusRepo
 	return nil
 }
 
-// AssignNodeRelay puts a node behind a relay, or back to direct access with
-// an empty relayID. It allocates relay ports for the node's servers and bumps
-// the revisions of the node and of both relays, so the relay opens its
-// listeners and the agent dials the tunnel on their next reconcile. Player
-// addresses change, which the UI warns about.
+// AssignNodeRelay moves a node behind another relay. A node always has one:
+// there is no direct access to go back to. It allocates ports on the new
+// relay for the node's servers and bumps the revisions of the node and of
+// both relays, so the new relay opens its listeners and the agent dials it on
+// their next reconcile. Player addresses change and every engine restarts on
+// its new port, which the UI warns about.
 func (c *Core) AssignNodeRelay(nodeID, relayID, adminID string) (*types.Node, error) {
+	if relayID == "" {
+		return nil, invalid("a node needs a relay: players reach its servers only through one")
+	}
 	var from string
 	err := c.repos.Transaction(func(tx *db.Repositories) error {
 		n, err := tx.NodeRepo.LockByID(nodeID)
 		if err != nil || n == nil {
 			return errOr(err, ErrNotFound)
 		}
-		if n.RelayID != nil {
-			from = *n.RelayID
-		}
+		from = n.RelayID
 		if from == relayID {
 			return nil
 		}
@@ -646,43 +632,35 @@ func (c *Core) AssignNodeRelay(nodeID, relayID, adminID string) (*types.Node, er
 		if err != nil {
 			return err
 		}
-		ports := make([]*int, len(servers)) // relay port per server, nil: direct
-		if relayID != "" {
-			r, err := tx.RelayRepo.LockByID(relayID)
-			if err != nil || r == nil {
-				return errOr(err, ErrNotFound)
+		r, err := tx.RelayRepo.LockByID(relayID)
+		if err != nil || r == nil {
+			return errOr(err, ErrNotFound)
+		}
+		if r.State == types.RelayStateDisabled {
+			return invalid("that relay is disabled")
+		}
+		used, err := tx.ServerRepo.UsedPorts(relayID)
+		if err != nil {
+			return err
+		}
+		ports := make([]int, len(servers))
+		for i := range servers {
+			p := lowestFreePort(used, r.PortRangeStart, r.PortRangeEnd)
+			if p == 0 {
+				return ErrNoCapacity
 			}
-			if r.State == types.RelayStateDisabled {
-				return invalid("that relay is disabled")
-			}
-			used, err := tx.ServerRepo.UsedRelayPorts(relayID)
-			if err != nil {
-				return err
-			}
-			for i := range servers {
-				p := lowestFreePort(used, r.PortRangeStart, r.PortRangeEnd)
-				if p == 0 {
-					return ErrNoCapacity
-				}
-				ports[i] = &p
-				used = insertSorted(used, p)
-			}
+			ports[i] = p
+			used = insertSorted(used, p)
 		}
 
 		for i, s := range servers {
-			cols := map[string]any{"relay_id": nil, "relay_port": nil, "relay_state": "", "relay_message": ""}
-			if relayID != "" {
-				cols["relay_id"], cols["relay_port"] = relayID, *ports[i]
-			}
+			cols := map[string]any{"relay_id": relayID, "port": ports[i], "relay_state": "", "relay_message": ""}
 			if err = tx.ServerRepo.UpdateColumns(s.ID, cols); err != nil {
 				return err
 			}
 		}
 		cols := map[string]any{
-			"relay_id": nil, "tunnel_connected": false, "tunnel_since": 0, "tunnel_rx_bytes": 0, "tunnel_tx_bytes": 0,
-		}
-		if relayID != "" {
-			cols["relay_id"] = relayID
+			"relay_id": relayID, "tunnel_connected": false, "tunnel_since": 0, "tunnel_rx_bytes": 0, "tunnel_tx_bytes": 0,
 		}
 		if err = tx.NodeRepo.UpdateColumns(nodeID, cols); err != nil {
 			return err
@@ -691,10 +669,8 @@ func (c *Core) AssignNodeRelay(nodeID, relayID, adminID string) (*types.Node, er
 			return err
 		}
 		for _, id := range []string{from, relayID} {
-			if id != "" {
-				if _, err = tx.RelayRepo.IncrementRevision(id); err != nil {
-					return err
-				}
+			if _, err = tx.RelayRepo.IncrementRevision(id); err != nil {
+				return err
 			}
 		}
 		return nil

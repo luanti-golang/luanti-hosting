@@ -134,7 +134,7 @@ func (a *Api) DeleteRelay(w http.ResponseWriter, r *http.Request) {
 
 // AssignNodeRelay is the body of POST /api/admin/nodes/{id}/relay.
 type assignRelayRequest struct {
-	RelayID string `json:"relay_id"` // empty: direct access
+	RelayID string `json:"relay_id"`
 }
 
 func (a *Api) AssignNodeRelay(w http.ResponseWriter, r *http.Request) {

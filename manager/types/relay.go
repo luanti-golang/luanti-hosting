@@ -31,7 +31,6 @@ type Relay struct {
 	TunnelCertFingerprint string     `json:"tunnel_cert_fingerprint" gorm:"column:tunnel_cert_fingerprint"`
 	PortRangeStart        int        `json:"port_range_start" gorm:"column:port_range_start"`
 	PortRangeEnd          int        `json:"port_range_end" gorm:"column:port_range_end"`
-	HTTPEnabled           bool       `json:"http_enabled" gorm:"column:http_enabled"`
 	DesiredRevision       int64      `json:"desired_revision" gorm:"column:desired_revision"`
 	RevisionApplied       int64      `json:"revision_applied" gorm:"column:revision_applied"`
 	Created               int64      `json:"created" gorm:"column:created"`

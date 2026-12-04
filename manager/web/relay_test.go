@@ -69,7 +69,7 @@ func TestRelayLifecycleOverHTTP(t *testing.T) {
 	// create
 	settings := map[string]any{
 		"name": "relay-1", "port_range_start": 40000, "port_range_end": 40009, "tunnel_port": 7400,
-		"http_enabled": true, "acme_email": "ops@example.org",
+		"acme_email": "ops@example.org",
 	}
 	assert.Equal(t, 400, admin.do("POST", "/api/admin/relays", map[string]any{"name": "Bad Name"}, nil))
 	install := &web.RelayInstall{}
@@ -80,10 +80,10 @@ func TestRelayLifecycleOverHTTP(t *testing.T) {
 	assert.Contains(t, install.Compose, "ghcr.io/x/relay:1")
 	relayID := install.Relay.ID
 
-	// a node and its agent
+	// a node behind the relay, and its agent
 	nodeInstall := &web.NodeInstall{}
 	require.Equal(t, 200, admin.do("POST", "/api/admin/nodes", map[string]any{
-		"name": "node-1", "max_servers": 5, "port_range_start": 30000, "port_range_end": 30099,
+		"name": "node-1", "max_servers": 5, "relay_id": relayID,
 	}, nodeInstall))
 	nodeID := nodeInstall.Node.ID
 	nodeToken := regexp.MustCompile(`AGENT_TOKEN=([0-9a-f]{64})`).FindStringSubmatch(nodeInstall.InstallCommand)[1]
@@ -92,11 +92,12 @@ func TestRelayLifecycleOverHTTP(t *testing.T) {
 		&agentapi.RegisterRequest{AgentID: nodeID, RegistrationToken: nodeToken}, regResp))
 	agentAuth := agentapi.AuthorizationHeader(nodeID, regResp.AgentSecret)
 
-	// assign the node
+	// moving the node: only to another relay, never back to direct access
 	assert.Equal(t, 404, admin.do("POST", "/api/admin/nodes/"+nodeID+"/relay", map[string]any{"relay_id": "missing"}, nil))
+	assert.Equal(t, 400, admin.do("POST", "/api/admin/nodes/"+nodeID+"/relay", map[string]any{"relay_id": ""}, nil))
 	assigned := &types.Node{}
 	require.Equal(t, 200, admin.do("POST", "/api/admin/nodes/"+nodeID+"/relay", map[string]any{"relay_id": relayID}, assigned))
-	assert.Equal(t, &relayID, assigned.RelayID)
+	assert.Equal(t, relayID, assigned.RelayID)
 	assert.Equal(t, 409, admin.do("DELETE", "/api/admin/relays/"+relayID, nil, nil), "it has a node")
 
 	// relay: protocol check, registration
@@ -144,17 +145,16 @@ func TestRelayLifecycleOverHTTP(t *testing.T) {
 	require.NotNil(t, nds.Relay)
 	assert.Equal(t, fp, nds.Relay.CertFingerprint)
 
-	// a user creates a server on the relayed node and sees the relay address
+	// a user creates a server on the node and sees the relay address
 	var view web.ServerView
 	require.Equal(t, 200, user.do("POST", "/api/servers", map[string]any{"name": "w", "dns_name": "world", "node_id": nodeID}, &view))
-	assert.True(t, view.Address.Relayed)
 	assert.Equal(t, 40000, view.Address.Port)
+	assert.Equal(t, 40000, view.Server.Port)
 	assert.Equal(t, "relay-1", view.RelayName)
 	assert.Equal(t, types.RelayStateOnline, view.RelayState)
 	require.Equal(t, 200, relayCall(t, srv, "GET", "/desired-state", relayAuth, agentapi.RelayProtocolVersion, nil, ds))
 	require.Len(t, ds.UDPRoutes, 1)
 	assert.Equal(t, 40000, ds.UDPRoutes[0].PublicPort)
-	assert.Equal(t, view.Server.Port, ds.UDPRoutes[0].TargetPort)
 
 	// status
 	assert.Equal(t, 204, relayCall(t, srv, "POST", "/status", relayAuth, agentapi.RelayProtocolVersion, &agentapi.RelayStatusReport{

@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
-# End-to-end check of a relayed node in the dev compose environment (plan §9,
-# "end-to-end in dev compose"). Runs as its own compose project, so the normal
-# dev database, volumes and agent data dir stay untouched.
+# End-to-end check of a node behind a relay in the dev compose environment
+# (plan §9, "end-to-end in dev compose"). Runs as its own compose project, so
+# the normal dev database, volumes and agent data dir stay untouched.
 #
 #   scripts/e2e-relay.sh up      start everything, set up relay, node and server, then check
 #   scripts/e2e-relay.sh check   only the checks (after up)
 #   scripts/e2e-relay.sh down    delete the server, stop and remove the project and its data
 #
 # The chain under test:
-#   player --udp--> localhost:4000x (relay) --tunnel--> agent --> engine on host port 3100x
-#   curl --https--> localhost:8443 (traefik) --> relay :7480 --tunnel--> agent --> mtui
+#   player --udp--> localhost:4000x (relay) --tunnel--> agent --> engine-*:4000x (luanti network)
+#   curl --https--> localhost:8443 (traefik) --> relay :7480 --tunnel--> agent --> mtui-*:8080
+# Nothing is published on the docker host for the server itself.
 #
 # Needs docker compose, curl, jq and python3 with bcrypt. The engine starts once
 # mtui has provisioned minetest_game (git clone), so the first run takes a while.
@@ -73,31 +74,29 @@ up() {
 	if [[ -n $relay_id ]]; then
 		install=$(api POST "/api/admin/relays/$relay_id/rotate-token" '{"acme_email":"dev@example.org"}')
 	else
-		install=$(api POST /api/admin/relays '{"name":"dev","port_range_start":40000,"port_range_end":40009,"tunnel_port":7400,"http_enabled":true,"acme_email":"dev@example.org"}')
+		install=$(api POST /api/admin/relays '{"name":"dev","port_range_start":40000,"port_range_end":40009,"tunnel_port":7400,"acme_email":"dev@example.org"}')
 	fi
 	RELAY_ID=$(jq -r .relay.id <<<"$install")
 	RELAY_TOKEN=$(jq -r .compose <<<"$install" | sed -n 's/.*RELAY_TOKEN: "\(.*\)"/\1/p')
 
-	log "node 'local': ports 31000-31009 on this docker host"
+	log "node 'local' behind the relay, on this docker host"
 	local node_id
 	node_id=$(api GET /api/admin/nodes | jq -r '.[] | select(.name=="local") | .id')
 	if [[ -n $node_id ]]; then
 		install=$(api POST "/api/admin/nodes/$node_id/rotate-token")
 	else
-		install=$(api POST /api/admin/nodes '{"name":"local","max_servers":5,"port_range_start":31000,"port_range_end":31009}')
+		install=$(api POST /api/admin/nodes "{\"name\":\"local\",\"max_servers\":5,\"relay_id\":\"$RELAY_ID\"}")
 	fi
 	AGENT_ID=$(jq -r .node.id <<<"$install")
 	AGENT_TOKEN=$(jq -r .install_command <<<"$install" | sed -n 's/.*AGENT_TOKEN=\([0-9a-f]*\).*/\1/p')
 	[[ -n $RELAY_TOKEN && -n $AGENT_TOKEN ]] || fail "no registration tokens in the install answers"
 
-	log "assigning the node to the relay"
-	api POST "/api/admin/nodes/$AGENT_ID/relay" "{\"relay_id\":\"$RELAY_ID\"}" >/dev/null
-
 	log "starting relay, traefik and agent"
 	export RELAY_ID RELAY_TOKEN AGENT_ID AGENT_TOKEN
 	compose up -d relay traefik agent
 
-	log "waiting for the agent to register (servers need an online node)"
+	log "waiting for relay and agent to register (servers need both)"
+	wait_for 600 "the relay to come online" relay_online
 	wait_for 600 "the node to come online" node_online
 
 	log "server 'world' on the node"
@@ -110,6 +109,7 @@ up() {
 	check
 }
 
+relay_online() { [[ $(api GET "/api/admin/relays/$RELAY_ID" | jq -r .relay.state) == ONLINE ]]; }
 node_online() { [[ $(api GET "/api/admin/nodes/$AGENT_ID" | jq -r .node.state) == ONLINE ]]; }
 node_tunnel_connected() { [[ $(api GET "/api/admin/nodes/$AGENT_ID" | jq -r .node.tunnel_connected) == true ]]; }
 server_running() { [[ $(api GET "/api/servers/$SERVER_ID" | jq -r .server.state) == RUNNING ]]; }
@@ -138,8 +138,8 @@ check() {
 
 	local view relay_port
 	view=$(api GET "/api/servers/$SERVER_ID")
-	relay_port=$(jq -r .server.relay_port <<<"$view")
-	echo "server: $(jq -c '{state: .server.state, node_port: .server.port, relay_port: .server.relay_port, address: .address}' <<<"$view")"
+	relay_port=$(jq -r .server.port <<<"$view")
+	echo "server: $(jq -c '{state: .server.state, port: .server.port, address: .address}' <<<"$view")"
 
 	log "game traffic: a Luanti client handshake via localhost:$relay_port (relay)"
 	wait_for 60 "an answer from the engine through the relay" probe "$relay_port"

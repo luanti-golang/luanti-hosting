@@ -1,4 +1,5 @@
-# dev environment: postgres, manager, a local agent using the host docker socket, and a local relay
+# dev environment: postgres, manager, a local agent using the host docker socket, and a local relay.
+# Every node is behind a relay: the agent publishes no ports, players and mtui go through the relay.
 services:
   ui:
     # installs the frontend dependencies, then rebuilds manager/public/dist on every change
@@ -62,8 +63,8 @@ services:
       # same path inside and out; the e2e script uses its own dir
       - "${AGENT_DATA_DIR:-/tmp/luanti-hosting-data}:${AGENT_DATA_DIR:-/tmp/luanti-hosting-data}"
     working_dir: /src
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+    # the agent attaches its own container to the "luanti" network (found by its
+    # hostname, the container id) and reaches engines and mtuis there by name
     environment:
       MANAGER_URL: http://manager:8080
       AGENT_ID: ${AGENT_ID:-}

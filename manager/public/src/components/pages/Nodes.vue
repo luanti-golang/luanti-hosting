@@ -40,11 +40,10 @@ onMounted(async () => {
 						<td><NodeState :state="n.state"/></td>
 						<td>{{n.ipv4}} {{n.ipv6}}</td>
 						<td>
-							<router-link v-if="n.relay_id" :to="'/admin/relays/' + n.relay_id">
+							<router-link :to="'/admin/relays/' + n.relay_id">
 								<i class="fa" :class="n.tunnel_connected ? 'fa-link text-success' : 'fa-link-slash text-body-secondary'"></i>
-								relay
+								{{ n.tunnel_connected ? "connected" : "disconnected" }}
 							</router-link>
-							<span v-else class="text-body-secondary">direct</span>
 						</td>
 						<td>{{format_ago(n.last_seen)}}</td>
 						<td>{{n.agent_version}}</td>

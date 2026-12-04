@@ -66,8 +66,8 @@ func TestForwarder(t *testing.T) {
 
 	p1, p2 := freePort(t), freePort(t)
 	routes := []agentapi.UDPRoute{
-		{ServerID: "s1", PublicPort: p1, NodeID: "n1", TargetPort: 30000},
-		{ServerID: "s2", PublicPort: p2, NodeID: "n2", TargetPort: 30001},
+		{ServerID: "s1", PublicPort: p1, NodeID: "n1"},
+		{ServerID: "s2", PublicPort: p2, NodeID: "n2"},
 	}
 	st := f.Apply(routes)
 	assert.Equal(t, []agentapi.RouteStatus{{ServerID: "s1", State: "OK"}, {ServerID: "s2", State: "OK"}}, st)
@@ -132,7 +132,7 @@ func TestForwarderPortTaken(t *testing.T) {
 
 	f := udp.New(&fakeSender{})
 	defer f.Close()
-	routes := []agentapi.UDPRoute{{ServerID: "s1", PublicPort: port, NodeID: "n1", TargetPort: 30000}}
+	routes := []agentapi.UDPRoute{{ServerID: "s1", PublicPort: port, NodeID: "n1"}}
 	st := f.Apply(routes)
 	require.Len(t, st, 1)
 	assert.Equal(t, "ERROR", st[0].State)
@@ -150,7 +150,7 @@ func TestSessionExpiry(t *testing.T) {
 	defer f.Close()
 	f.SetSessionTTL(50 * time.Millisecond)
 	port := freePort(t)
-	f.Apply([]agentapi.UDPRoute{{ServerID: "s1", PublicPort: port, NodeID: "n1", TargetPort: 30000}})
+	f.Apply([]agentapi.UDPRoute{{ServerID: "s1", PublicPort: port, NodeID: "n1"}})
 
 	p := player(t, port)
 	_, err := p.Write([]byte("x"))

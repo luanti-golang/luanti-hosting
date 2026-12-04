@@ -23,15 +23,15 @@ type Node struct {
 	DockerVersion         string    `json:"docker_version" gorm:"column:docker_version"`
 	LastSeen              int64     `json:"last_seen" gorm:"column:last_seen"`
 	MaxServers            int       `json:"max_servers" gorm:"column:max_servers"`
-	PortRangeStart        int       `json:"port_range_start" gorm:"column:port_range_start"`
-	PortRangeEnd          int       `json:"port_range_end" gorm:"column:port_range_end"`
 	DesiredRevision       int64     `json:"desired_revision" gorm:"column:desired_revision"`
 	RevisionApplied       int64     `json:"revision_applied" gorm:"column:revision_applied"`
 	Created               int64     `json:"created" gorm:"column:created"`
 
-	// RelayID is the relay the node is behind; nil means players reach it directly
-	RelayID               *string `json:"relay_id" gorm:"column:relay_id"`
-	TunnelCertFingerprint string  `json:"tunnel_cert_fingerprint" gorm:"column:tunnel_cert_fingerprint"`
+	// RelayID is the relay the node is behind: players reach its servers only
+	// through it. IPv4 and IPv6 are where the agent's calls came from, for
+	// information only.
+	RelayID               string `json:"relay_id" gorm:"column:relay_id"`
+	TunnelCertFingerprint string `json:"tunnel_cert_fingerprint" gorm:"column:tunnel_cert_fingerprint"`
 	// tunnel status as last reported by the relay
 	TunnelConnected bool  `json:"tunnel_connected" gorm:"column:tunnel_connected"`
 	TunnelSince     int64 `json:"tunnel_since" gorm:"column:tunnel_since"`

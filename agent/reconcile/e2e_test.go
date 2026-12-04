@@ -4,10 +4,11 @@ package reconcile_test
 
 // End-to-end test of the reconciler against the real docker daemon and the
 // real engine and mtui images. It needs root (the world dir is chowned to the
-// engine's user), host networking and the data dir at the same path inside
-// and out:
+// engine's user), to run in a container (it attaches itself to the luanti
+// network, like the agent, and reaches mtui and the engine by name) and the
+// data dir at the same path inside and out:
 //
-//	docker run --rm --network host -v /var/run/docker.sock:/var/run/docker.sock \
+//	docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
 //	  -v /tmp/lh-e2e:/tmp/lh-e2e -v "$PWD":/src -w /src -e E2E_DATA_DIR=/tmp/lh-e2e \
 //	  golang:1.26 go test -tags e2e -run TestE2E -v ./agent/reconcile/
 
@@ -47,6 +48,9 @@ func TestE2E(t *testing.T) {
 	require.NoError(t, err)
 	defer d.Close()
 	require.NoError(t, d.EnsureNetwork(ctx, docker.NetworkName))
+	self, err := os.Hostname()
+	require.NoError(t, err)
+	require.NoError(t, d.ConnectContainer(ctx, docker.NetworkName, self), "the test runs in a container")
 
 	r := reconcile.New(&reconcile.Config{
 		DataDir:      dataDir,
@@ -72,13 +76,13 @@ func TestE2E(t *testing.T) {
 	st := r.Apply(ctx, ds).Servers[0]
 	require.Equal(t, agentapi.ServerSetup, st.State, st.Message)
 	assert.Eventually(t, func() bool {
-		resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/", port))
+		resp, err := http.Get("http://" + reconcile.UIAddr(id) + "/")
 		if err != nil {
 			return false
 		}
 		resp.Body.Close()
 		return resp.StatusCode == 200
-	}, time.Minute, time.Second, "mtui answers on the server's port")
+	}, time.Minute, time.Second, "mtui answers on the luanti network")
 
 	// 2. a game appears in world/game (as mtui would install it): the engine starts and stays up
 	world := filepath.Join(dataDir, "servers", id, "world")
@@ -100,12 +104,19 @@ func TestE2E(t *testing.T) {
 	assert.Contains(t, string(log), "e2e game loaded", "the engine loaded the embedded game")
 	assert.FileExists(t, filepath.Join(world, "map.sqlite"), "the engine can write the world")
 
-	// the engine listens on the server's UDP port: a socket on it is taken
-	conn, err := net.ListenPacket("udp", fmt.Sprintf(":%d", port))
-	if err == nil {
-		conn.Close()
-	}
-	assert.Error(t, err, "udp port is published")
+	// the engine answers a client handshake on the server's port, by name on
+	// the luanti network (scripts/luanti-probe.py sends the same packet)
+	conn, err := net.Dial("udp", reconcile.EngineAddr(id, port))
+	require.NoError(t, err)
+	defer conn.Close()
+	_, err = conn.Write([]byte{0x4f, 0x45, 0x74, 0x03, 0x00, 0x00, 0x00, 0x01})
+	require.NoError(t, err)
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
+	buf := make([]byte, 1024)
+	n, err := conn.Read(buf)
+	require.NoError(t, err, "the engine answers")
+	assert.GreaterOrEqual(t, n, 14)
+	assert.Equal(t, []byte{0x00, 0x01}, buf[10:12], "SET_PEER_ID")
 
 	// 3. removal with purge
 	ds.Servers[0].State = agentapi.ServerAbsent

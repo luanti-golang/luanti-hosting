@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"sync"
 	"syscall"
 	"time"
@@ -34,6 +33,7 @@ type Docker interface {
 	reconcile.Docker
 	Version(ctx context.Context) (string, error)
 	EnsureNetwork(ctx context.Context, name string) error
+	ConnectContainer(ctx context.Context, network, container string) error
 	ListManaged(ctx context.Context) ([]agentapi.ManagedContainer, error)
 }
 
@@ -48,7 +48,7 @@ type Agent struct {
 	mu          sync.Mutex
 	revision    int64          // last desired revision the manager announced
 	fingerprint string         // of the tunnel certificate, once there is one
-	tunnel      *tunnel.Client // once the node was relayed
+	tunnel      *tunnel.Client // once the desired state named the relay
 
 	trigger chan struct{} // wakes the reconcile loop early
 
@@ -84,11 +84,10 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 	a.api.SetCredentials(creds.AgentID, creds.Secret)
 
-	// a certificate from an earlier relay assignment is reported right away
-	if _, err := os.Stat(TunnelKeyPath(a.cfg.DataDir)); err == nil {
-		if err = a.ensureTunnel(); err != nil {
-			logrus.WithError(err).Error("loading the tunnel certificate failed")
-		}
+	// every node is behind a relay: the certificate is created up front, so
+	// the first heartbeat brings its fingerprint to the manager and the relay
+	if err = a.ensureTunnel(); err != nil {
+		return fmt.Errorf("tunnel certificate: %w", err)
 	}
 	defer func() {
 		if t := a.tunnelClient(); t != nil {
@@ -142,8 +141,6 @@ func (a *Agent) register(ctx context.Context) (*Credentials, error) {
 		RegistrationToken: a.cfg.AgentToken,
 		AgentVersion:      a.version,
 		DockerVersion:     dockerVersion,
-		IPv4:              a.cfg.PublicIPv4,
-		IPv6:              a.cfg.PublicIPv6,
 	})
 	if err != nil {
 		return nil, err
@@ -192,8 +189,6 @@ func (a *Agent) heartbeat(ctx context.Context) error {
 	}
 	req := &agentapi.HeartbeatRequest{
 		AgentVersion: a.version,
-		IPv4:         a.cfg.PublicIPv4,
-		IPv6:         a.cfg.PublicIPv6,
 		DiskFree:     diskFree(a.cfg.DataDir),
 		Containers:   containers,
 	}
@@ -270,31 +265,30 @@ func (a *Agent) reconcile(ctx context.Context) error {
 	return a.sendStatus(ctx, report)
 }
 
-// applyTunnel keeps the relay tunnel in line with the desired state. The
-// certificate is created when the node is first relayed; the heartbeat then
-// brings its fingerprint to the manager, which passes it on to the relay.
+// applyTunnel keeps the relay tunnel in line with the desired state: the
+// relay to dial and the servers it may reach. Until the relay is known the
+// tunnel stays closed and the servers are unreachable.
 func (a *Agent) applyTunnel(ds *agentapi.DesiredState) {
 	t := a.tunnelClient()
-	if ds.Relay == nil {
-		if t != nil {
-			t.Apply(nil, nil)
-		}
+	if t == nil {
 		return
 	}
-	if t == nil {
-		if err := a.ensureTunnel(); err != nil {
-			logrus.WithError(err).Error("creating the tunnel certificate failed")
-			return
-		}
-		t = a.tunnelClient()
+	if ds.Relay == nil {
+		logrus.Debug("no relay known yet, the servers are unreachable")
 	}
-	ports := map[string]int{}
-	for _, s := range ds.Servers {
-		if s.State == agentapi.ServerPresent {
-			ports[s.ID] = s.Port
+	targets := map[string]tunnel.Target{}
+	for i := range ds.Servers {
+		s := &ds.Servers[i]
+		if s.State != agentapi.ServerPresent {
+			continue
+		}
+		if a.cfg.TunnelTarget != nil {
+			targets[s.ID] = a.cfg.TunnelTarget(s)
+		} else {
+			targets[s.ID] = tunnel.Target{Engine: reconcile.EngineAddr(s.ID, s.Port), UI: reconcile.UIAddr(s.ID)}
 		}
 	}
-	t.Apply(ds.Relay, ports)
+	t.Apply(ds.Relay, targets)
 }
 
 // ensureTunnel loads or creates the tunnel certificate and the client.
@@ -306,10 +300,7 @@ func (a *Agent) ensureTunnel() error {
 	if err != nil {
 		return err
 	}
-	if a.cfg.TunnelTargetHost == "" {
-		return errors.New("no tunnel target host configured")
-	}
-	c := tunnel.New(cert, a.cfg.TunnelTargetHost)
+	c := tunnel.New(cert)
 	if a.cfg.TunnelTimings != nil {
 		a.cfg.TunnelTimings(c)
 	}
@@ -344,10 +335,21 @@ func (a *Agent) sendStatus(ctx context.Context, report *agentapi.StatusReport) e
 	return nil
 }
 
-// bootstrap prepares the node itself. It is idempotent and runs on every
-// reconcile, so it also repairs a network that was removed by hand.
+// bootstrap prepares the node itself: the luanti network, with the agent's
+// own container attached so the tunnel reaches engines and mtuis by name. It
+// is idempotent and runs on every reconcile, so it also repairs a network
+// that was removed by hand.
 func (a *Agent) bootstrap(ctx context.Context) error {
-	return a.docker.EnsureNetwork(ctx, docker.NetworkName)
+	if err := a.docker.EnsureNetwork(ctx, docker.NetworkName); err != nil {
+		return err
+	}
+	if a.cfg.Container == "" {
+		return nil
+	}
+	if err := a.docker.ConnectContainer(ctx, docker.NetworkName, a.cfg.Container); err != nil {
+		return fmt.Errorf("%w (the agent has to run in a docker container; set AGENT_CONTAINER if its hostname is not its id)", err)
+	}
+	return nil
 }
 
 // describe adds a hint for the answers an admin has to act on.

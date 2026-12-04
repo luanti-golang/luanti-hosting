@@ -104,10 +104,10 @@ func TestRelay(t *testing.T) {
 		TunnelPort: tunnelPort,
 		Nodes:      []agentapi.RelayNode{{NodeID: "n1"}},
 		UDPRoutes: []agentapi.UDPRoute{
-			{ServerID: "s1", PublicPort: freePort, NodeID: "n1", TargetPort: 30000},
-			{ServerID: "s2", PublicPort: takenPort, NodeID: "n1", TargetPort: 30001},
+			{ServerID: "s1", PublicPort: freePort, NodeID: "n1"},
+			{ServerID: "s2", PublicPort: takenPort, NodeID: "n1"},
 		},
-		HTTPRoutes: []agentapi.HTTPRoute{{ServerID: "s1", FQDN: "world.luanti.example", NodeID: "n1", TargetPort: 30000}},
+		HTTPRoutes: []agentapi.HTTPRoute{{ServerID: "s1", FQDN: "world.luanti.example", NodeID: "n1"}},
 	}}
 	mgr := httptest.NewServer(m)
 	defer mgr.Close()

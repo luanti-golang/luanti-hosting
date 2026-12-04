@@ -13,11 +13,13 @@ const (
 )
 
 type Server struct {
-	ID            string      `json:"id" gorm:"primarykey;column:id"`
-	UserID        string      `json:"user_id" gorm:"column:user_id"`
-	NodeID        string      `json:"node_id" gorm:"column:node_id"`
-	Name          string      `json:"name" gorm:"column:name"`
-	DNSName       string      `json:"dns_name" gorm:"column:dns_name"`
+	ID      string `json:"id" gorm:"primarykey;column:id"`
+	UserID  string `json:"user_id" gorm:"column:user_id"`
+	NodeID  string `json:"node_id" gorm:"column:node_id"`
+	Name    string `json:"name" gorm:"column:name"`
+	DNSName string `json:"dns_name" gorm:"column:dns_name"`
+	// Port is the public UDP port on the server's relay; the engine listens
+	// on it inside its container too
 	Port          int         `json:"port" gorm:"column:port"`
 	EngineVersion string      `json:"engine_version" gorm:"column:engine_version"`
 	UIVersion     string      `json:"ui_version" gorm:"column:ui_version"`
@@ -37,12 +39,11 @@ type Server struct {
 	UIImage        string `json:"ui_image" gorm:"column:ui_image"`
 	StatusUpdated  int64  `json:"status_updated" gorm:"column:status_updated"`
 
-	// RelayID and RelayPort are set for servers on a relayed node: RelayID
-	// copies the node's relay, RelayPort is the public UDP port on the relay.
-	RelayID      *string `json:"relay_id" gorm:"column:relay_id"`
-	RelayPort    *int    `json:"relay_port" gorm:"column:relay_port"`
-	RelayState   string  `json:"relay_state" gorm:"column:relay_state"` // route status the relay last reported
-	RelayMessage string  `json:"relay_message" gorm:"column:relay_message"`
+	// RelayID copies the node's relay, so the unique port constraint can
+	// live on this table.
+	RelayID      string `json:"relay_id" gorm:"column:relay_id"`
+	RelayState   string `json:"relay_state" gorm:"column:relay_state"` // route status the relay last reported
+	RelayMessage string `json:"relay_message" gorm:"column:relay_message"`
 }
 
 func (*Server) TableName() string {

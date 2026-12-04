@@ -127,11 +127,11 @@ func TestFreshServerWaitsForGame(t *testing.T) {
 	assert.Equal(t, "running", st.UI.State)
 	assert.Equal(t, []string{"pull mtui:1.80", "run " + uiName + " mtui:1.80"}, f.takeLog())
 
-	// mtui: ports, env, hostname for its mod url, no docker socket
+	// mtui: env, hostname for its mod url, no docker socket, served over https by the relay
 	ui := f.specs[uiName]
 	assert.Equal(t, uiName, ui.Hostname)
 	assert.Equal(t, "30000:30000", ui.User)
-	assert.Equal(t, []docker.Port{{Host: 30001, Container: 8080, Proto: "tcp"}}, ui.Ports)
+	assert.Contains(t, ui.Env, "COOKIE_SECURE=true")
 	assert.Contains(t, ui.Env, "API_KEY=modkey")
 	assert.Contains(t, ui.Env, "JWT_KEY=jwt")
 	assert.Contains(t, ui.Env, "ENABLE_FEATURES=api,modmanagement")
@@ -152,6 +152,8 @@ func TestFreshServerWaitsForGame(t *testing.T) {
 	assert.Contains(t, string(conf), "mtui.key = modkey\n")
 	assert.Contains(t, string(conf), "secure.http_mods = mtui\n")
 	assert.Contains(t, string(conf), "name = alice\n")
+	assert.NotContains(t, string(conf), "port =", "the command line sets the port")
+	assert.Contains(t, string(conf), "server_address = world.luanti.example\n")
 	assert.FileExists(t, filepath.Join(world, "world.mt"))
 
 	// nothing changes until a game is installed
@@ -166,7 +168,6 @@ func TestFreshServerWaitsForGame(t *testing.T) {
 	assert.Equal(t, "luanti:5.12.0", report.Servers[0].Engine.Image)
 	assert.Equal(t, []string{"pull luanti:5.12.0", "run " + engineName + " luanti:5.12.0"}, f.takeLog())
 	engine := f.specs[engineName]
-	assert.Equal(t, []docker.Port{{Host: 30001, Container: 30001, Proto: "udp"}}, engine.Ports)
 	assert.Equal(t, ui.User, engine.User)
 	assert.Contains(t, strings.Join(engine.Cmd, " "), "--world /world --config /world/minetest.conf --port 30001")
 	assert.Equal(t, []docker.Mount{{Source: world, Target: "/world"}}, engine.Mounts)

@@ -37,7 +37,7 @@ async function load() {
 	const r = d.relay;
 	edit.value = {
 		name: r.name, alias: r.alias, port_range_start: r.port_range_start, port_range_end: r.port_range_end,
-		tunnel_port: r.tunnel_port, http_enabled: r.http_enabled, acme_email: ""
+		tunnel_port: r.tunnel_port, acme_email: ""
 	};
 }
 
@@ -155,7 +155,7 @@ onMounted(load);
 							<td>{{format_bytes(n.tunnel_rx_bytes)}} / {{format_bytes(n.tunnel_tx_bytes)}}</td>
 						</tr>
 						<tr v-if="nodes.length == 0">
-							<td colspan="4" class="lh-empty">No nodes assigned. Assign one on the node's page.</td>
+							<td colspan="4" class="lh-empty">No nodes behind this relay. Pick it when creating a node, or move one on the node's page.</td>
 						</tr>
 					</tbody>
 				</table>
@@ -170,7 +170,7 @@ onMounted(load);
 						<tr v-for="s in servers" :key="s.id">
 							<td><router-link :to="'/servers/' + s.id" class="fw-medium">{{s.name}}</router-link></td>
 							<td>{{node_name(s.node_id)}}</td>
-							<td>UDP {{s.relay_port}}</td>
+							<td>UDP {{s.port}}</td>
 							<td><ServerState :state="s.state"/></td>
 							<td>
 								<span v-if="s.relay_state == 'OK'" class="text-success"><i class="fa fa-check"></i> OK</span>

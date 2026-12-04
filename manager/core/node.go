@@ -26,6 +26,10 @@ var (
 	ErrNodeHasServers    = errors.New("node still has servers")
 )
 
+// NodeSettings are what an admin sets on a node. RelayID is required when
+// creating a node; afterwards the relay changes only through AssignNodeRelay,
+// which moves the node's servers to new ports.
+
 // ValidationError is a user input problem; the web layer answers it with 400.
 type ValidationError struct{ Msg string }
 
@@ -44,11 +48,10 @@ func ValidateDNSLabel(name string) bool {
 }
 
 type NodeSettings struct {
-	Name           string `json:"name"`
-	Alias          string `json:"alias"`
-	MaxServers     int    `json:"max_servers"`
-	PortRangeStart int    `json:"port_range_start"`
-	PortRangeEnd   int    `json:"port_range_end"`
+	Name       string `json:"name"`
+	Alias      string `json:"alias"`
+	MaxServers int    `json:"max_servers"`
+	RelayID    string `json:"relay_id"`
 }
 
 func validateNodeSettings(s *NodeSettings) error {
@@ -61,17 +64,17 @@ func validateNodeSettings(s *NodeSettings) error {
 	if s.MaxServers < 0 {
 		return invalid("max_servers must not be negative")
 	}
-	if s.PortRangeStart < 1024 || s.PortRangeEnd > 65535 || s.PortRangeStart > s.PortRangeEnd {
-		return invalid("port range must be within 1024-65535 and start <= end")
-	}
 	return nil
 }
 
-// CreateNode creates a node in state CREATED and returns its one-time
-// registration token in plain text. Only the hash is stored.
+// CreateNode creates a node behind a relay, in state CREATED, and returns its
+// one-time registration token in plain text. Only the hash is stored.
 func (c *Core) CreateNode(s *NodeSettings, adminID string) (*types.Node, string, error) {
 	if err := validateNodeSettings(s); err != nil {
 		return nil, "", err
+	}
+	if s.RelayID == "" {
+		return nil, "", invalid("a node needs a relay: players reach its servers only through one")
 	}
 	existing, err := c.repos.NodeRepo.GetByName(s.Name)
 	if err != nil {
@@ -89,20 +92,37 @@ func (c *Core) CreateNode(s *NodeSettings, adminID string) (*types.Node, string,
 		RegistrationTokenHash: hashToken(token),
 		RegistrationExpires:   time.Now().Add(RegistrationTokenTTL).Unix(),
 		MaxServers:            s.MaxServers,
-		PortRangeStart:        s.PortRangeStart,
-		PortRangeEnd:          s.PortRangeEnd,
+		RelayID:               s.RelayID,
 		DesiredRevision:       1,
 	}
-	if err = c.repos.NodeRepo.Insert(n); err != nil {
+	err = c.repos.Transaction(func(tx *db.Repositories) error {
+		r, err := tx.RelayRepo.LockByID(s.RelayID)
+		if err != nil {
+			return err
+		}
+		if r == nil {
+			return invalid("that relay does not exist")
+		}
+		if r.State == types.RelayStateDisabled {
+			return invalid("that relay is disabled")
+		}
+		if err = tx.NodeRepo.Insert(n); err != nil {
+			return err
+		}
+		// the relay learns the node, and later its certificate
+		_, err = tx.RelayRepo.IncrementRevision(r.ID)
+		return err
+	})
+	if err != nil {
 		return nil, "", err
 	}
 	c.AddAuditLog(&types.AuditLog{Type: types.AuditLogNodeCreated, UserID: &adminID, NodeID: &n.ID, Message: n.Name})
 	return n, token, nil
 }
 
-// UpdateNode changes a node's settings. The name is fixed after creation,
-// because DNS records and agents refer to it. The port range must still cover
-// every port in use.
+// UpdateNode changes a node's alias and capacity. The name is fixed after
+// creation, because agents refer to it, and the relay changes through
+// AssignNodeRelay.
 func (c *Core) UpdateNode(id string, s *NodeSettings) (*types.Node, error) {
 	n, err := c.repos.NodeRepo.GetByID(id)
 	if err != nil {
@@ -115,21 +135,10 @@ func (c *Core) UpdateNode(id string, s *NodeSettings) (*types.Node, error) {
 	if err = validateNodeSettings(s); err != nil {
 		return nil, err
 	}
-	ports, err := c.repos.ServerRepo.UsedPorts(id)
-	if err != nil {
-		return nil, err
-	}
-	for _, p := range ports {
-		if p < s.PortRangeStart || p > s.PortRangeEnd {
-			return nil, invalid("port %d is in use and must stay inside the range", p)
-		}
-	}
 
 	cols := map[string]any{
-		"alias":            s.Alias,
-		"max_servers":      s.MaxServers,
-		"port_range_start": s.PortRangeStart,
-		"port_range_end":   s.PortRangeEnd,
+		"alias":       s.Alias,
+		"max_servers": s.MaxServers,
 	}
 	if err = c.repos.NodeRepo.UpdateColumns(id, cols); err != nil {
 		return nil, err
@@ -190,12 +199,9 @@ func (c *Core) SetNodeDisabled(id string, disabled bool, adminID string) (*types
 		if err := tx.NodeRepo.UpdateColumns(id, map[string]any{"state": state}); err != nil {
 			return err
 		}
-		if n.RelayID != nil {
-			// the relay accepts only enabled nodes
-			_, err := tx.RelayRepo.IncrementRevision(*n.RelayID)
-			return err
-		}
-		return nil
+		// the relay accepts only enabled nodes
+		_, err := tx.RelayRepo.IncrementRevision(n.RelayID)
+		return err
 	})
 	if err != nil {
 		return nil, err
@@ -226,26 +232,22 @@ func (c *Core) DeleteNode(id, adminID string) error {
 		if err := tx.NodeRepo.Delete(id); err != nil {
 			return err
 		}
-		if n.RelayID != nil {
-			_, err := tx.RelayRepo.IncrementRevision(*n.RelayID)
-			return err
-		}
-		return nil
+		_, err := tx.RelayRepo.IncrementRevision(n.RelayID)
+		return err
 	})
 	if err != nil {
 		return err
 	}
 	c.AddAuditLog(&types.AuditLog{Type: types.AuditLogNodeRemoved, UserID: &adminID, NodeID: &n.ID, Message: n.Name})
-	c.TriggerDNS()
 	return nil
 }
 
-// InstallCommand is the docker command an admin runs on the node.
+// InstallCommand is the docker command an admin runs on the node. The agent
+// needs no published ports: it only connects out, to the manager and the relay.
 func (c *Core) InstallCommand(n *types.Node, registrationToken string) string {
 	return strings.Join([]string{
 		"docker run -d --name luanti-agent --restart unless-stopped",
 		"  -v /var/run/docker.sock:/var/run/docker.sock -v /data:/data",
-		"  --add-host host.docker.internal:host-gateway",
 		"  -e MANAGER_URL=" + shellQuote(c.cfg.BaseURL) + " -e AGENT_ID=" + n.ID + " -e AGENT_TOKEN=" + registrationToken,
 		"  " + shellQuote(c.cfg.AgentImage),
 	}, " \\\n")
@@ -277,7 +279,7 @@ func (c *Core) RegisterAgent(req *agentapi.RegisterRequest, remoteIP string) (st
 	}
 
 	secret := newToken()
-	ipv4, ipv6 := reportedIPs(req.IPv4, req.IPv6, remoteIP)
+	ipv4, ipv6 := reportedIPs("", "", remoteIP)
 	cols := map[string]any{
 		"token_hash":              hashToken(secret),
 		"registration_token_hash": "",
@@ -294,7 +296,6 @@ func (c *Core) RegisterAgent(req *agentapi.RegisterRequest, remoteIP string) (st
 	}
 	c.AddAuditLog(&types.AuditLog{Type: types.AuditLogNodeRegistered, NodeID: &n.ID,
 		Message: fmt.Sprintf("agent %s, docker %s", req.AgentVersion, req.DockerVersion)})
-	c.TriggerDNS()
 	return secret, nil
 }
 
@@ -314,14 +315,14 @@ func (c *Core) AuthenticateAgent(id, secret string) (*types.Node, error) {
 }
 
 // AgentHeartbeat records a heartbeat and returns the node's desired revision.
-// A new tunnel certificate fingerprint of a relayed node reaches its relay
-// through the relay's desired state.
+// A new tunnel certificate fingerprint reaches the node's relay through the
+// relay's desired state.
 func (c *Core) AgentHeartbeat(n *types.Node, req *agentapi.HeartbeatRequest, remoteIP string) (*agentapi.HeartbeatResponse, error) {
 	fp, err := normalizeFingerprint(req.TunnelCertFingerprint)
 	if err != nil {
 		return nil, err
 	}
-	ipv4, ipv6 := reportedIPs(req.IPv4, req.IPv6, remoteIP)
+	ipv4, ipv6 := reportedIPs("", "", remoteIP)
 	cols := map[string]any{
 		"agent_version": req.AgentVersion,
 		"ipv4":          ipv4,
@@ -343,13 +344,13 @@ func (c *Core) AgentHeartbeat(n *types.Node, req *agentapi.HeartbeatRequest, rem
 		}
 		// the node row is locked, so its relay cannot change underneath us
 		cur, err := tx.NodeRepo.LockByID(n.ID)
-		if err != nil || cur == nil || cur.RelayID == nil {
+		if err != nil || cur == nil {
 			return err
 		}
 		if rev, err = tx.NodeRepo.IncrementRevision(n.ID); err != nil {
 			return err
 		}
-		_, err = tx.RelayRepo.IncrementRevision(*cur.RelayID)
+		_, err = tx.RelayRepo.IncrementRevision(cur.RelayID)
 		return err
 	})
 	if err != nil {
@@ -362,9 +363,6 @@ func (c *Core) AgentHeartbeat(n *types.Node, req *agentapi.HeartbeatRequest, rem
 	if n.State != types.NodeStateOnline {
 		c.AddAuditLog(&types.AuditLog{Type: types.AuditLogNodeStateChanged, NodeID: &n.ID,
 			Message: fmt.Sprintf("%s -> %s", n.State, types.NodeStateOnline)})
-	}
-	if ipv4 != n.IPv4 || ipv6 != n.IPv6 {
-		c.TriggerDNS()
 	}
 	return &agentapi.HeartbeatResponse{DesiredRevision: rev}, nil
 }

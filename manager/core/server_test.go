@@ -39,11 +39,17 @@ func setupServerCore(t *testing.T) *serverEnv {
 	return &serverEnv{c: c, repos: repos, cfg: cfg, admin: admin, user: user}
 }
 
-// onlineNode creates a registered node with the given capacity.
+// onlineNode creates a registered node behind its own registered relay
+// "relay-{name}", which has the given public ports.
 func (e *serverEnv) onlineNode(t *testing.T, name string, maxServers, portStart, portEnd int) *types.Node {
-	n, token, err := e.c.CreateNode(&core.NodeSettings{Name: name, MaxServers: maxServers, PortRangeStart: portStart, PortRangeEnd: portEnd}, e.admin.ID)
+	return e.onlineNodeBehind(t, name, maxServers, e.onlineRelay(t, "relay-"+name, portStart, portEnd))
+}
+
+// onlineNodeBehind creates a registered node behind r.
+func (e *serverEnv) onlineNodeBehind(t *testing.T, name string, maxServers int, r *types.Relay) *types.Node {
+	n, token, err := e.c.CreateNode(&core.NodeSettings{Name: name, MaxServers: maxServers, RelayID: r.ID}, e.admin.ID)
 	require.NoError(t, err)
-	_, err = e.c.RegisterAgent(&agentapi.RegisterRequest{AgentID: n.ID, RegistrationToken: token, IPv4: "203.0.113.1"}, "")
+	_, err = e.c.RegisterAgent(&agentapi.RegisterRequest{AgentID: n.ID, RegistrationToken: token}, "203.0.113.1")
 	require.NoError(t, err)
 	n, err = e.repos.NodeRepo.GetByID(n.ID)
 	require.NoError(t, err)
@@ -138,6 +144,17 @@ func TestServerPlacementAndPorts(t *testing.T) {
 	choices, err := e.c.NodeChoices()
 	require.NoError(t, err)
 	assert.Empty(t, choices, "both nodes are full")
+
+	// a node whose relay has not registered yet gets no servers: nobody could reach them
+	r, _, err := e.c.CreateRelay(relaySettings("unregistered"), e.admin.ID)
+	require.NoError(t, err)
+	waiting := e.onlineNodeBehind(t, "waiting", 5, r)
+	choices, err = e.c.NodeChoices()
+	require.NoError(t, err)
+	assert.Empty(t, choices)
+	_, err = create("waiting", waiting.ID)
+	var ve *core.ValidationError
+	assert.ErrorAs(t, err, &ve)
 }
 
 func TestServerLifecycleWithAgent(t *testing.T) {
@@ -149,6 +166,8 @@ func TestServerLifecycleWithAgent(t *testing.T) {
 	ds, err := e.c.DesiredState(n.ID)
 	require.NoError(t, err)
 	assert.Equal(t, e.revision(t, n.ID), ds.Revision)
+	assert.Equal(t, &agentapi.DesiredRelay{Endpoint: "relay-n1.relay.luanti.example:7400", CertFingerprint: fpRelay}, ds.Relay)
+	assert.Equal(t, n.RelayID, s.RelayID)
 	require.Len(t, ds.Servers, 1)
 	assert.Equal(t, agentapi.DesiredServer{
 		ID: s.ID, FQDN: "world.luanti.example", Port: 30000, EngineVersion: "5.12.0", UIVersion: "1.80",
@@ -215,18 +234,22 @@ func TestServerLifecycleWithAgent(t *testing.T) {
 }
 
 func TestServerAddress(t *testing.T) {
-	s := &types.Server{DNSName: "world", Port: 30001}
-	n := &types.Node{IPv4: "203.0.113.1", IPv6: "2001:db8::1"}
+	s := &types.Server{DNSName: "world", Port: 40001}
+	r := &types.Relay{PublicIPv4: "198.51.100.7", PublicIPv6: "2001:db8::7"}
 
 	c := core.New(nil, &types.Config{ServerDomainSuffix: ".luanti.example"})
-	a := c.ServerAddress(s, n, nil)
-	assert.Equal(t, "world.luanti.example:30001", a.GameAddress)
-	assert.Equal(t, "http://world.luanti.example:30001/", a.UIURL)
+	a := c.ServerAddress(s, r)
+	assert.Equal(t, &core.ServerAddress{
+		Host: "world.luanti.example", Port: 40001, GameAddress: "world.luanti.example:40001", UIURL: "https://world.luanti.example/",
+	}, a)
 
+	// without a name: the relay's address, and no mtui (traefik routes by name)
 	c = core.New(nil, &types.Config{})
-	assert.Equal(t, "203.0.113.1:30001", c.ServerAddress(s, n, nil).GameAddress)
-	assert.Equal(t, "http://[2001:db8::1]:30001/", c.ServerAddress(s, &types.Node{IPv6: "2001:db8::1"}, nil).UIURL)
-	assert.Empty(t, c.ServerAddress(s, &types.Node{}, nil).GameAddress, "address unknown until the agent registers")
+	a = c.ServerAddress(s, r)
+	assert.Equal(t, "198.51.100.7:40001", a.GameAddress)
+	assert.Empty(t, a.UIURL)
+	assert.Equal(t, "[2001:db8::7]:40001", c.ServerAddress(s, &types.Relay{PublicIPv6: "2001:db8::7"}).GameAddress)
+	assert.Empty(t, c.ServerAddress(s, &types.Relay{}).GameAddress, "address unknown until the relay registers")
 }
 
 func TestReconcileDNS(t *testing.T) {
@@ -236,24 +259,34 @@ func TestReconcileDNS(t *testing.T) {
 	ctx := context.Background()
 
 	n := e.onlineNode(t, "n1", 5, 30000, 30009)
-	require.NoError(t, e.repos.NodeRepo.UpdateColumns(n.ID, map[string]any{"ipv6": "2001:db8::1"}))
-	e.onlineNode(t, "n2", 5, 30000, 30009)
+	require.NoError(t, e.repos.RelayRepo.UpdateColumns(n.RelayID, map[string]any{"public_ipv6": "2001:db8::7"}))
+	n2 := e.onlineNode(t, "n2", 5, 30000, 30009)
 	s, err := e.c.CreateServer(e.user.ID, e.user.Name, &core.ServerCreate{Name: "w", DNSName: "world", NodeID: n.ID})
 	require.NoError(t, err)
 	// a stale record from before a restart
 	require.NoError(t, mem.Ensure(ctx, dns.Record{Name: "gone.luanti.example", Type: dns.TypeCNAME, Value: "n1.node.luanti.example"}))
 
+	// relays get address records, servers a CNAME to their relay, nodes nothing
 	require.NoError(t, e.c.ReconcileDNS(ctx))
 	records, err := mem.List(ctx)
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []dns.Record{
-		{Name: "n1.node.luanti.example", Type: dns.TypeA, Value: "203.0.113.1"},
-		{Name: "n1.node.luanti.example", Type: dns.TypeAAAA, Value: "2001:db8::1"},
-		{Name: "n2.node.luanti.example", Type: dns.TypeA, Value: "203.0.113.1"},
-		{Name: "world.luanti.example", Type: dns.TypeCNAME, Value: "n1.node.luanti.example"},
+		{Name: "relay-n1.relay.luanti.example", Type: dns.TypeA, Value: "198.51.100.7"},
+		{Name: "relay-n1.relay.luanti.example", Type: dns.TypeAAAA, Value: "2001:db8::7"},
+		{Name: "relay-n2.relay.luanti.example", Type: dns.TypeA, Value: "198.51.100.7"},
+		{Name: "world.luanti.example", Type: dns.TypeCNAME, Value: "relay-n1.relay.luanti.example"},
 	}, records)
 
+	// moving the node to another relay moves the CNAME with it
+	_, err = e.c.AssignNodeRelay(n.ID, n2.RelayID, e.admin.ID)
+	require.NoError(t, err)
+	require.NoError(t, e.c.ReconcileDNS(ctx))
+	records, err = mem.List(ctx)
+	require.NoError(t, err)
+	assert.Contains(t, records, dns.Record{Name: "world.luanti.example", Type: dns.TypeCNAME, Value: "relay-n2.relay.luanti.example"})
+
 	// removing the server removes its record right away
+	s, _ = e.repos.ServerRepo.GetByID(s.ID)
 	_, err = e.c.DeleteServer(s, false, e.user.ID)
 	require.NoError(t, err)
 	require.NoError(t, e.c.ReconcileDNS(ctx))

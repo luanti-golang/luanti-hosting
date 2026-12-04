@@ -38,18 +38,14 @@ func TestRelayContract(t *testing.T) {
 
 	c := api.Core()
 	rl, token, err := c.CreateRelay(&core.RelaySettings{
-		Name: "contract", PortRangeStart: gamePort, PortRangeEnd: gamePort, TunnelPort: tunnelPort,
+		Name: "contract", PortRangeStart: gamePort, PortRangeEnd: gamePort, TunnelPort: tunnelPort, ACMEEmail: "ops@example.org",
 	}, "admin")
 	require.NoError(t, err)
-	node, _, err := c.CreateNode(&core.NodeSettings{Name: "behind", MaxServers: 5, PortRangeStart: 30000, PortRangeEnd: 30099}, "admin")
+	node, _, err := c.CreateNode(&core.NodeSettings{Name: "behind", MaxServers: 5, RelayID: rl.ID}, "admin")
 	require.NoError(t, err)
 	// as if its agent had registered
 	require.NoError(t, repos.NodeRepo.UpdateColumns(node.ID, map[string]any{"state": types.NodeStateOnline}))
-	_, err = c.AssignNodeRelay(node.ID, rl.ID, "admin")
-	require.NoError(t, err)
 	u, err := c.CreateUser("carol", "", "", types.UserTypeLocal)
-	require.NoError(t, err)
-	s, err := c.CreateServer(u.ID, u.Name, &core.ServerCreate{Name: "w", DNSName: "world", NodeID: node.ID, EngineVersion: "5.12.0", UIVersion: "1.80"})
 	require.NoError(t, err)
 
 	cfg := &relay.Config{
@@ -74,14 +70,16 @@ func TestRelayContract(t *testing.T) {
 		return r
 	}
 
-	// registers, comes online, applies the desired state and reports the route
+	// servers need a registered relay: nobody could reach them before
+	_, err = c.CreateServer(u.ID, u.Name, &core.ServerCreate{Name: "w", DNSName: "world", NodeID: node.ID})
+	var ve *core.ValidationError
+	require.ErrorAs(t, err, &ve)
+
+	// registers, comes online and applies the desired state
 	r := run(func() bool {
 		cur, err := repos.RelayRepo.GetByID(rl.ID)
 		require.NoError(t, err)
-		sv, err := repos.ServerRepo.GetByID(s.ID)
-		require.NoError(t, err)
-		return cur.State == types.RelayStateOnline && cur.RevisionApplied == cur.DesiredRevision &&
-			sv.RelayState == types.RelayRouteOK
+		return cur.State == types.RelayStateOnline && cur.RevisionApplied == cur.DesiredRevision
 	})
 	cur, err := repos.RelayRepo.GetByID(rl.ID)
 	require.NoError(t, err)
@@ -92,12 +90,18 @@ func TestRelayContract(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, n.TunnelConnected, "no agent dialed in")
 
-	// a restart reuses the stored secret: the registration token is spent
+	// now a server can be created; after a restart, which reuses the stored
+	// secret (the registration token is spent), the relay reports its route
+	s, err := c.CreateServer(u.ID, u.Name, &core.ServerCreate{Name: "w", DNSName: "world", NodeID: node.ID, EngineVersion: "5.12.0", UIVersion: "1.80"})
+	require.NoError(t, err)
+	assert.Equal(t, gamePort, s.Port)
 	require.NoError(t, repos.RelayRepo.UpdateColumns(rl.ID, map[string]any{"last_seen": 0}))
 	run(func() bool {
 		cur, err := repos.RelayRepo.GetByID(rl.ID)
 		require.NoError(t, err)
-		return cur.LastSeen > 0
+		sv, err := repos.ServerRepo.GetByID(s.ID)
+		require.NoError(t, err)
+		return cur.LastSeen > 0 && sv.RelayState == types.RelayRouteOK
 	})
 }
 
@@ -121,12 +125,10 @@ func TestRelayedNodeContract(t *testing.T) {
 
 	c := api.Core()
 	rl, relayToken, err := c.CreateRelay(&core.RelaySettings{
-		Name: "r", PortRangeStart: gamePort, PortRangeEnd: gamePort, TunnelPort: tunnelPort,
+		Name: "r", PortRangeStart: gamePort, PortRangeEnd: gamePort, TunnelPort: tunnelPort, ACMEEmail: "ops@example.org",
 	}, "admin")
 	require.NoError(t, err)
-	node, agentToken, err := c.CreateNode(&core.NodeSettings{Name: "behind", MaxServers: 5, PortRangeStart: 30000, PortRangeEnd: 30099}, "admin")
-	require.NoError(t, err)
-	_, err = c.AssignNodeRelay(node.ID, rl.ID, "admin")
+	node, agentToken, err := c.CreateNode(&core.NodeSettings{Name: "behind", MaxServers: 5, RelayID: rl.ID}, "admin")
 	require.NoError(t, err)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -141,7 +143,6 @@ func TestRelayedNodeContract(t *testing.T) {
 	wg.Go(func() {
 		assert.NoError(t, agent.New(&agent.Config{
 			ManagerURL: srv.URL, AgentID: node.ID, AgentToken: agentToken, DataDir: t.TempDir(),
-			TunnelTargetHost: "127.0.0.1",
 			TunnelTimings: func(tc *tunnel.Client) {
 				tc.MinBackoff = 20 * time.Millisecond
 				tc.MaxBackoff = 50 * time.Millisecond

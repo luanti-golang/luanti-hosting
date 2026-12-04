@@ -37,6 +37,16 @@ type Node struct {
 	TunnelSince     int64 `json:"tunnel_since" gorm:"column:tunnel_since"`
 	TunnelRxBytes   int64 `json:"tunnel_rx_bytes" gorm:"column:tunnel_rx_bytes"`
 	TunnelTxBytes   int64 `json:"tunnel_tx_bytes" gorm:"column:tunnel_tx_bytes"`
+
+	// AgentImage is the image the agent runs, as it reported it.
+	AgentImage string `json:"agent_image" gorm:"column:agent_image"`
+	// AgentVersionOverride replaces the global agent version for this node,
+	// e.g. to try a release on one node first or to hold one back; empty
+	// follows the global version.
+	AgentVersionOverride string `json:"agent_version_override" gorm:"column:agent_version_override"`
+	// the self-update the agent last reported: "", UPDATING or FAILED
+	UpdateState   string `json:"update_state" gorm:"column:update_state"`
+	UpdateMessage string `json:"update_message" gorm:"column:update_message"`
 }
 
 func (*Node) TableName() string {

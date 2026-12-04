@@ -3,6 +3,9 @@ import { onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { get_node, update_node, rotate_node_token, disable_node, enable_node, delete_node, assign_node_relay } from "../../api/node";
 import { get_relays } from "../../api/relay";
+import { get_update_settings } from "../../api/update";
+import { update_target } from "../../util/update";
+import UpdateStatus from "../UpdateStatus.vue";
 import { format_time, format_ago, format_bytes } from "../../util/format";
 import type { Node, NodeSettings, Relay, RelaySummary, Server } from "../../types";
 import RelayState from "../RelayState.vue";
@@ -24,6 +27,7 @@ const servers = ref<Server[]>([]);
 const edit = ref<NodeSettings | null>(null);
 const install_command = ref<string | null>(null);
 const saved = ref(false);
+const global_version = ref("");
 
 async function load() {
 	const d = await get_node(props.id);
@@ -35,7 +39,10 @@ async function load() {
 	relay_choice.value = d.node.relay_id;
 	set_crumb_label(d.node.name);
 	servers.value = d.servers;
-	edit.value = { name: d.node.name, alias: d.node.alias, max_servers: d.node.max_servers, relay_id: d.node.relay_id };
+	edit.value = {
+		name: d.node.name, alias: d.node.alias, max_servers: d.node.max_servers, relay_id: d.node.relay_id,
+		agent_version_override: d.node.agent_version_override
+	};
 }
 
 async function assign() {
@@ -93,6 +100,7 @@ async function remove() {
 
 onMounted(async () => {
 	relays.value = await get_relays() ?? [];
+	global_version.value = (await get_update_settings())?.agent_version ?? "";
 	await load();
 });
 </script>
@@ -128,6 +136,15 @@ onMounted(async () => {
 							<tr><th>Address</th><td>{{node.ipv4}} {{node.ipv6}}</td></tr>
 							<tr><th>Last seen</th><td>{{format_ago(node.last_seen)}}</td></tr>
 							<tr><th>Agent / Docker</th><td>{{node.agent_version || "-"}} / {{node.docker_version || "-"}}</td></tr>
+							<tr>
+								<th>Agent image</th>
+								<td>
+									<code>{{node.agent_image || "-"}}</code>
+									<UpdateStatus class="ms-1" :image="node.agent_image" :target="update_target(node.agent_version_override, global_version)"
+										:state="node.update_state" :message="node.update_message"/>
+									<div class="small text-danger" v-if="node.update_state == 'FAILED'">{{node.update_message}}</div>
+								</td>
+							</tr>
 							<tr><th>Created</th><td>{{format_time(node.created)}}</td></tr>
 							<tr><th>Servers</th><td>{{servers.length}} / {{node.max_servers}}</td></tr>
 							<tr><th>Revision</th><td>{{node.revision_applied}} applied of {{node.desired_revision}}</td></tr>

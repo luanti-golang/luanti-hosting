@@ -3,9 +3,15 @@
 package agentapi
 
 // ProtocolVersion is sent by agents in the ProtocolHeader on every call.
-// The manager answers incompatible versions with 426 Upgrade Required.
+// The manager accepts MinProtocolVersion up to ProtocolVersion and answers
+// anything else with 426 Upgrade Required. The manager is upgraded first: when
+// ProtocolVersion is raised, MinProtocolVersion stays at the previous value
+// until no agent speaks it any more, so agents can be updated one by one.
 // Version 2: every node is behind a relay; agents publish no host ports.
-const ProtocolVersion = 2
+const (
+	ProtocolVersion    = 2
+	MinProtocolVersion = 2
+)
 
 const (
 	ProtocolHeader = "X-Agent-Protocol"
@@ -28,9 +34,14 @@ type RegisterResponse struct {
 // POST {BasePath}/heartbeat
 
 type HeartbeatRequest struct {
-	AgentVersion string             `json:"agent_version"`
-	DiskFree     int64              `json:"disk_free"`
-	Containers   []ManagedContainer `json:"containers"`
+	AgentVersion string `json:"agent_version"`
+	// AgentImage is the image reference the agent's container runs, e.g.
+	// ghcr.io/org/luanti-hosting-agent:1.2.0; empty if it cannot tell.
+	AgentImage string `json:"agent_image,omitempty"`
+	// Update describes a self-update that failed or is in progress.
+	Update     *UpdateStatus      `json:"update,omitempty"`
+	DiskFree   int64              `json:"disk_free"`
+	Containers []ManagedContainer `json:"containers"`
 
 	// TunnelCertFingerprint is the SHA-256 of the agent's tunnel certificate,
 	// reported once it exists. The manager passes it on to the relay.

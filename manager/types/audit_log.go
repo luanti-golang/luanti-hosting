@@ -22,6 +22,8 @@ const (
 	AuditLogServerUpdated      AuditLogType = "server_updated"
 	AuditLogServerStateChanged AuditLogType = "server_state_changed"
 	AuditLogServerRemoved      AuditLogType = "server_removed"
+	AuditLogUpdateSettings     AuditLogType = "update_settings"
+	AuditLogNodeUpdated        AuditLogType = "node_updated"
 )
 
 type AuditLog struct {

@@ -52,6 +52,8 @@ type NodeSettings struct {
 	Alias      string `json:"alias"`
 	MaxServers int    `json:"max_servers"`
 	RelayID    string `json:"relay_id"`
+	// AgentVersionOverride replaces the global agent version; empty follows it
+	AgentVersionOverride string `json:"agent_version_override"`
 }
 
 func validateNodeSettings(s *NodeSettings) error {
@@ -64,7 +66,7 @@ func validateNodeSettings(s *NodeSettings) error {
 	if s.MaxServers < 0 {
 		return invalid("max_servers must not be negative")
 	}
-	return nil
+	return validateUpdateVersion("agent version", s.AgentVersionOverride)
 }
 
 // CreateNode creates a node behind a relay, in state CREATED, and returns its
@@ -94,6 +96,7 @@ func (c *Core) CreateNode(s *NodeSettings, adminID string) (*types.Node, string,
 		MaxServers:            s.MaxServers,
 		RelayID:               s.RelayID,
 		DesiredRevision:       1,
+		AgentVersionOverride:  s.AgentVersionOverride,
 	}
 	err = c.repos.Transaction(func(tx *db.Repositories) error {
 		r, err := tx.RelayRepo.LockByID(s.RelayID)
@@ -120,10 +123,10 @@ func (c *Core) CreateNode(s *NodeSettings, adminID string) (*types.Node, string,
 	return n, token, nil
 }
 
-// UpdateNode changes a node's alias and capacity. The name is fixed after
+// UpdateNode changes a node's alias, capacity and agent version override. The name is fixed after
 // creation, because agents refer to it, and the relay changes through
 // AssignNodeRelay.
-func (c *Core) UpdateNode(id string, s *NodeSettings) (*types.Node, error) {
+func (c *Core) UpdateNode(id string, s *NodeSettings, adminID string) (*types.Node, error) {
 	n, err := c.repos.NodeRepo.GetByID(id)
 	if err != nil {
 		return nil, err
@@ -137,11 +140,16 @@ func (c *Core) UpdateNode(id string, s *NodeSettings) (*types.Node, error) {
 	}
 
 	cols := map[string]any{
-		"alias":       s.Alias,
-		"max_servers": s.MaxServers,
+		"alias":                  s.Alias,
+		"max_servers":            s.MaxServers,
+		"agent_version_override": s.AgentVersionOverride,
 	}
 	if err = c.repos.NodeRepo.UpdateColumns(id, cols); err != nil {
 		return nil, err
+	}
+	if s.AgentVersionOverride != n.AgentVersionOverride {
+		c.AddAuditLog(&types.AuditLog{Type: types.AuditLogNodeUpdated, UserID: &adminID, NodeID: &n.ID,
+			Message: fmt.Sprintf("agent version override %q -> %q", n.AgentVersionOverride, s.AgentVersionOverride)})
 	}
 	return c.repos.NodeRepo.GetByID(id)
 }
@@ -249,7 +257,7 @@ func (c *Core) InstallCommand(n *types.Node, registrationToken string) string {
 		"docker run -d --name luanti-agent --restart unless-stopped",
 		"  -v /var/run/docker.sock:/var/run/docker.sock -v /data:/data",
 		"  -e MANAGER_URL=" + shellQuote(c.cfg.BaseURL) + " -e AGENT_ID=" + n.ID + " -e AGENT_TOKEN=" + registrationToken,
-		"  " + shellQuote(c.cfg.AgentImage),
+		"  " + shellQuote(c.installImage(c.cfg.AgentImage, db.SettingAgentVersion)),
 	}, " \\\n")
 }
 
@@ -323,13 +331,13 @@ func (c *Core) AgentHeartbeat(n *types.Node, req *agentapi.HeartbeatRequest, rem
 		return nil, err
 	}
 	ipv4, ipv6 := reportedIPs("", "", remoteIP)
-	cols := map[string]any{
-		"agent_version": req.AgentVersion,
-		"ipv4":          ipv4,
-		"ipv6":          ipv6,
-		"last_seen":     time.Now().Unix(),
-		"state":         types.NodeStateOnline,
-	}
+	cols := updateColumns(req.Update)
+	cols["agent_version"] = req.AgentVersion
+	cols["agent_image"] = reportedImage(req.AgentImage)
+	cols["ipv4"] = ipv4
+	cols["ipv6"] = ipv6
+	cols["last_seen"] = time.Now().Unix()
+	cols["state"] = types.NodeStateOnline
 	fpChanged := fp != "" && fp != n.TunnelCertFingerprint
 	if fpChanged {
 		cols["tunnel_cert_fingerprint"] = fp

@@ -15,6 +15,7 @@ import Servers from "./components/pages/Servers.vue";
 import ServerCreate from "./components/pages/ServerCreate.vue";
 import ServerDetail from "./components/pages/ServerDetail.vue";
 import AllServers from "./components/pages/AllServers.vue";
+import Updates from "./components/pages/Updates.vue";
 
 declare module "vue-router" {
 	interface RouteMeta {
@@ -80,6 +81,9 @@ const routes: RouteRecordRaw[] = [{
 }, {
 	path: "/admin/relays/:id", name: "admin-relay", component: RelayDetail, props: true,
 	meta: { requiredRole: "ADMIN", title: "Relay", parent: "admin-relays" }
+}, {
+	path: "/admin/updates", name: "admin-updates", component: Updates,
+	meta: { requiredRole: "ADMIN", title: "Updates", parent: "admin" }
 }];
 
 export default routes;

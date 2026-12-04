@@ -81,6 +81,11 @@ export interface Node {
 	tunnel_since: number;
 	tunnel_rx_bytes: number;
 	tunnel_tx_bytes: number;
+	// automatic updates
+	agent_image: string; // the image the agent reported, empty if unknown
+	agent_version_override: string; // empty follows the global version
+	update_state: UpdateState;
+	update_message: string;
 }
 
 export interface NodeSettings {
@@ -88,6 +93,7 @@ export interface NodeSettings {
 	alias: string;
 	max_servers: number;
 	relay_id: string; // only used on create; moving goes through assign_node_relay
+	agent_version_override?: string; // empty follows the global version
 }
 
 export interface NodeDetail {
@@ -171,6 +177,11 @@ export interface Relay {
 	desired_revision: number;
 	revision_applied: number;
 	created: number;
+	// automatic updates
+	relay_image: string; // as the relay's updater reported it, empty if unknown
+	relay_version_override: string;
+	update_state: UpdateState;
+	update_message: string;
 }
 
 export interface RelaySummary extends Relay {
@@ -185,6 +196,20 @@ export interface RelaySettings {
 	port_range_end: number;
 	tunnel_port: number;
 	acme_email: string; // only used for the compose file, not stored
+	relay_version_override?: string; // empty follows the global version
+}
+
+// a self-update the agent or relay reported: running, failed, or none
+export type UpdateState = "" | "UPDATING" | "FAILED";
+
+// the versions (image tag or sha256 digest) every agent and relay should run;
+// empty turns automatic updates off
+export interface UpdateSettings {
+	agent_version: string;
+	relay_version: string;
+	// the repositories new installs use; installed ones keep their own
+	agent_repository: string;
+	relay_repository: string;
 }
 
 export interface RelayDetail {

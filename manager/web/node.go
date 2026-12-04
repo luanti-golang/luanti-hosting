@@ -78,7 +78,7 @@ func (a *Api) UpdateNode(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, s) {
 		return
 	}
-	n, err := a.core.UpdateNode(mux.Vars(r)["id"], s)
+	n, err := a.core.UpdateNode(mux.Vars(r)["id"], s, ClaimsFrom(r).UserID)
 	if !sendCoreError(w, err) {
 		SendJSON(w, n)
 	}

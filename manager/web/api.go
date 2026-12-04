@@ -114,6 +114,8 @@ func (a *Api) Router(static http.Handler) *mux.Router {
 	admin.HandleFunc("/relays/{id}/rotate-token", a.RotateRelayToken).Methods(http.MethodPost)
 	admin.HandleFunc("/relays/{id}/disable", a.SetRelayDisabled(true)).Methods(http.MethodPost)
 	admin.HandleFunc("/relays/{id}/enable", a.SetRelayDisabled(false)).Methods(http.MethodPost)
+	admin.HandleFunc("/updates", a.GetUpdateSettings).Methods(http.MethodGet)
+	admin.HandleFunc("/updates", a.SetUpdateSettings).Methods(http.MethodPost)
 	admin.HandleFunc("/servers", a.GetAllServers).Methods(http.MethodGet)
 	admin.HandleFunc("/servers/{id}", a.ForgetServer).Methods(http.MethodDelete)
 
@@ -130,10 +132,12 @@ func (a *Api) Router(static http.Handler) *mux.Router {
 
 func (a *Api) Healthz(w http.ResponseWriter, _ *http.Request) {
 	SendJSON(w, map[string]any{
-		"status":                 "ok",
-		"version":                a.version,
-		"protocol_version":       agentapi.ProtocolVersion,
-		"relay_protocol_version": agentapi.RelayProtocolVersion,
+		"status":                     "ok",
+		"version":                    a.version,
+		"protocol_version":           agentapi.ProtocolVersion,
+		"min_protocol_version":       agentapi.MinProtocolVersion,
+		"relay_protocol_version":     agentapi.RelayProtocolVersion,
+		"min_relay_protocol_version": agentapi.MinRelayProtocolVersion,
 	})
 }
 

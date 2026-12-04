@@ -18,6 +18,7 @@ import (
 	"github.com/luanti-hosting/luanti-hosting/agent/reconcile"
 	"github.com/luanti-hosting/luanti-hosting/agent/tunnel"
 	"github.com/luanti-hosting/luanti-hosting/agentapi"
+	"github.com/luanti-hosting/luanti-hosting/selfupdate"
 	"github.com/luanti-hosting/luanti-hosting/tunnelproto"
 	"github.com/sirupsen/logrus"
 )
@@ -44,13 +45,18 @@ type Agent struct {
 	docker  Docker
 
 	reconciler *reconcile.Reconciler
+	updater    *selfupdate.Controller // nil: no self-updates
 
 	mu          sync.Mutex
-	revision    int64          // last desired revision the manager announced
-	fingerprint string         // of the tunnel certificate, once there is one
-	tunnel      *tunnel.Client // once the desired state named the relay
+	image       string                 // the image the agent's container runs, once known
+	update      *agentapi.UpdateStatus // a running or failed self-update
+	revision    int64                  // last desired revision the manager announced
+	fingerprint string                 // of the tunnel certificate, once there is one
+	tunnel      *tunnel.Client         // once the desired state named the relay
 
 	trigger chan struct{} // wakes the reconcile loop early
+
+	healthWritten bool // owned by the heartbeat loop
 
 	// owned by the reconcile loop
 	desired    *agentapi.DesiredState // last one received, used while the manager is unreachable
@@ -98,6 +104,9 @@ func (a *Agent) Run(ctx context.Context) error {
 	var wg sync.WaitGroup
 	wg.Go(func() { a.heartbeatLoop(ctx) })
 	wg.Go(func() { a.reconcileLoop(ctx) })
+	if a.updater != nil && a.cfg.UpdateInterval > 0 {
+		wg.Go(func() { a.updateLoop(ctx) })
+	}
 	wg.Wait()
 	return nil
 }
@@ -194,6 +203,7 @@ func (a *Agent) heartbeat(ctx context.Context) error {
 	}
 	a.mu.Lock()
 	req.TunnelCertFingerprint = a.fingerprint
+	req.AgentImage, req.Update = a.image, a.update
 	t := a.tunnel
 	a.mu.Unlock()
 	if t != nil {
@@ -202,6 +212,14 @@ func (a *Agent) heartbeat(ctx context.Context) error {
 	resp, err := a.api.Heartbeat(ctx, req)
 	if err != nil {
 		return err
+	}
+	if !a.healthWritten {
+		// the manager accepts this agent: an update to it succeeded
+		if err := selfupdate.WriteHealth(UpdateHealthPath(a.cfg.DataDir), a.version); err != nil {
+			logrus.WithError(err).Warn("writing the update health marker failed")
+		} else {
+			a.healthWritten = true
+		}
 	}
 
 	a.mu.Lock()
@@ -360,7 +378,7 @@ func describe(msg string, err error) string {
 	case http.StatusForbidden:
 		return msg + ": the node is disabled in the manager"
 	case http.StatusUpgradeRequired:
-		return msg + ": this agent is outdated, update its image"
+		return msg + ": this agent is too old for the manager; it updates itself once the manager names a version, otherwise update its image by hand"
 	}
 	return msg
 }

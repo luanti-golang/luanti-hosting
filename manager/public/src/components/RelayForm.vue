@@ -31,6 +31,13 @@ const r = defineModel<RelaySettings>({ required: true });
 			<input class="form-control" type="number" min="1024" max="65535" v-model.number="r.tunnel_port">
 			<div class="form-text">TCP and UDP, where agents connect. Outside the range.</div>
 		</div>
+		<div class="col-md-6" v-if="!create">
+			<label class="form-label">Relay version override</label>
+			<input class="form-control" v-model.trim="r.relay_version_override" placeholder="follow the global version">
+			<div class="form-text">
+				An image tag or digest this relay runs instead of the <router-link to="/admin/updates">global version</router-link>.
+			</div>
+		</div>
 		<div class="col-md-6" v-if="create">
 			<label class="form-label">ACME email</label>
 			<input class="form-control" type="email" v-model="r.acme_email" placeholder="ops@example.org">

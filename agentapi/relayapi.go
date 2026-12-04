@@ -4,8 +4,12 @@ package agentapi
 // are small, versioned REST contracts that the manager serves.
 
 // RelayProtocolVersion is sent by relays in the RelayProtocolHeader on every
-// call. The manager answers incompatible versions with 426 Upgrade Required.
-const RelayProtocolVersion = 1
+// call. Like the agent's, the manager accepts a range of versions and answers
+// anything else with 426 Upgrade Required.
+const (
+	RelayProtocolVersion    = 1
+	MinRelayProtocolVersion = 1
+)
 
 const (
 	RelayProtocolHeader = "X-Relay-Protocol"
@@ -30,10 +34,14 @@ type RelayRegisterResponse struct {
 // POST {RelayBasePath}/heartbeat
 
 type RelayHeartbeatRequest struct {
-	RelayVersion          string `json:"relay_version"`
-	PublicIPv4            string `json:"public_ipv4,omitempty"`
-	PublicIPv6            string `json:"public_ipv6,omitempty"`
-	TunnelCertFingerprint string `json:"tunnel_cert_fingerprint"`
+	RelayVersion string `json:"relay_version"`
+	// RelayImage is the image the relay's container runs, as its updater
+	// reported it; empty without an updater.
+	RelayImage            string        `json:"relay_image,omitempty"`
+	Update                *UpdateStatus `json:"update,omitempty"`
+	PublicIPv4            string        `json:"public_ipv4,omitempty"`
+	PublicIPv6            string        `json:"public_ipv6,omitempty"`
+	TunnelCertFingerprint string        `json:"tunnel_cert_fingerprint"`
 }
 
 type RelayHeartbeatResponse struct {

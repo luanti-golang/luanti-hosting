@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/http/httptest"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/luanti-hosting/luanti-hosting/manager/types"
 	"github.com/luanti-hosting/luanti-hosting/manager/web"
 	"github.com/luanti-hosting/luanti-hosting/relay"
+	"github.com/luanti-hosting/luanti-hosting/relay/updater"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -103,6 +105,26 @@ func TestRelayContract(t *testing.T) {
 		require.NoError(t, err)
 		return cur.LastSeen > 0 && sv.RelayState == types.RelayRouteOK
 	})
+
+	// updates: the relay passes the wanted version on to its updater and
+	// reports what the updater sees; the first accepted heartbeat leaves the
+	// health marker the updater waits for
+	_, err = c.SetUpdateSettings(&core.UpdateSettings{RelayVersion: "1.3.0"}, "admin")
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(updater.Dir(cfg.DataDir), 0o700))
+	require.NoError(t, os.WriteFile(updater.StatusPath(cfg.DataDir),
+		[]byte(`{"image":"ghcr.io/org/relay:1.2.3","update":{"target":"ghcr.io/org/relay:1.3.0","state":"UPDATING"}}`), 0o600))
+	cfg.UpdateInterval = 20 * time.Millisecond
+	run(func() bool {
+		b, err := os.ReadFile(updater.DesiredPath(cfg.DataDir))
+		if err != nil {
+			return false
+		}
+		cur, err := repos.RelayRepo.GetByID(rl.ID)
+		require.NoError(t, err)
+		return string(b) == `{"version":"1.3.0"}` && cur.RelayImage == "ghcr.io/org/relay:1.2.3" && cur.UpdateState == "UPDATING"
+	})
+	assert.FileExists(t, updater.HealthPath(cfg.DataDir))
 }
 
 // TestRelayedNodeContract runs the manager, a real relay and a real agent:

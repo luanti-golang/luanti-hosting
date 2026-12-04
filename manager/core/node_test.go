@@ -194,10 +194,10 @@ func TestUpdateAndDeleteNode(t *testing.T) {
 	s.Alias = "Main node"
 	s.MaxServers = 8
 	s.RelayID = other.ID
-	_, err = c.UpdateNode(n.ID, &core.NodeSettings{Name: "x", MaxServers: -1})
+	_, err = c.UpdateNode(n.ID, &core.NodeSettings{Name: "x", MaxServers: -1}, admin.ID)
 	var ve *core.ValidationError
 	assert.ErrorAs(t, err, &ve)
-	updated, err := c.UpdateNode(n.ID, s)
+	updated, err := c.UpdateNode(n.ID, s, admin.ID)
 	require.NoError(t, err)
 	assert.Equal(t, "node-1", updated.Name)
 	assert.Equal(t, "Main node", updated.Alias)

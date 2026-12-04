@@ -11,6 +11,9 @@ import ComposeFile from "../ComposeFile.vue";
 import PageHeader from "../PageHeader.vue";
 import ServerState from "../ServerState.vue";
 import { set_crumb_label } from "../../service/breadcrumb";
+import { get_update_settings } from "../../api/update";
+import { update_target } from "../../util/update";
+import UpdateStatus from "../UpdateStatus.vue";
 
 const props = defineProps<{ id: string }>();
 const router = useRouter();
@@ -22,6 +25,7 @@ const edit = ref<RelaySettings | null>(null);
 const compose = ref<string | null>(null);
 const acme_email = ref("");
 const saved = ref(false);
+const global_version = ref("");
 
 const node_name = (id: string) => nodes.value.find(n => n.id == id)?.name ?? id;
 
@@ -37,7 +41,7 @@ async function load() {
 	const r = d.relay;
 	edit.value = {
 		name: r.name, alias: r.alias, port_range_start: r.port_range_start, port_range_end: r.port_range_end,
-		tunnel_port: r.tunnel_port, acme_email: ""
+		tunnel_port: r.tunnel_port, acme_email: "", relay_version_override: r.relay_version_override
 	};
 }
 
@@ -72,7 +76,10 @@ async function remove() {
 	router.push("/admin/relays");
 }
 
-onMounted(load);
+onMounted(async () => {
+	global_version.value = (await get_update_settings())?.relay_version ?? "";
+	await load();
+});
 </script>
 
 <template>
@@ -110,6 +117,15 @@ onMounted(load);
 							<tr><th>Address</th><td>{{relay.public_ipv4}} {{relay.public_ipv6}}</td></tr>
 							<tr><th>Last seen</th><td>{{format_ago(relay.last_seen)}}</td></tr>
 							<tr><th>Version</th><td>{{relay.relay_version || "-"}}</td></tr>
+							<tr>
+								<th>Image</th>
+								<td>
+									<code>{{relay.relay_image || "-"}}</code>
+									<UpdateStatus class="ms-1" :image="relay.relay_image" :target="update_target(relay.relay_version_override, global_version)"
+										:state="relay.update_state" :message="relay.update_message"/>
+									<div class="small text-danger" v-if="relay.update_state == 'FAILED'">{{relay.update_message}}</div>
+								</td>
+							</tr>
 							<tr><th>Created</th><td>{{format_time(relay.created)}}</td></tr>
 							<tr><th>Routes</th><td>{{servers.length}} / {{relay.port_range_end - relay.port_range_start + 1}}</td></tr>
 							<tr>

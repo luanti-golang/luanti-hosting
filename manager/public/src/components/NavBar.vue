@@ -104,6 +104,11 @@ async function logout() {
 								</router-link>
 							</li>
 							<li>
+								<router-link to="/admin/updates" class="dropdown-item" active-class="active">
+									<i class="fa fa-cloud-arrow-down fa-fw"></i> Updates
+								</router-link>
+							</li>
+							<li>
 								<router-link to="/admin/servers" class="dropdown-item" active-class="active">
 									<i class="fa fa-list fa-fw"></i> All servers
 								</router-link>

@@ -32,6 +32,11 @@ type Config struct {
 	// TunnelTimings adjusts the tunnel client's timings; for tests.
 	TunnelTimings func(*tunnel.Client)
 
+	// SelfUpdate lets the agent replace its own container when the manager
+	// names a new version (SELF_UPDATE=false turns it off).
+	SelfUpdate     bool
+	UpdateInterval time.Duration
+
 	// Proxy holds the host's proxy variables (http_proxy, HTTPS_PROXY, ...),
 	// passed on to the containers the agent starts.
 	Proxy map[string]string
@@ -64,6 +69,8 @@ func ConfigFromEnv() (*Config, error) {
 		MtuiFeatures:      envOr("MTUI_FEATURES", DefaultMtuiFeatures),
 		ProvisionGame:     envOr("PROVISION_GAME", DefaultProvisionGame),
 		Proxy:             map[string]string{},
+		SelfUpdate:        os.Getenv("SELF_UPDATE") != "false",
+		UpdateInterval:    time.Minute,
 	}
 	for _, k := range ProxyVars {
 		if v := os.Getenv(k); v != "" {

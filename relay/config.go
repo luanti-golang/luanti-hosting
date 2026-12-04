@@ -24,6 +24,8 @@ type Config struct {
 
 	PollInterval      time.Duration
 	HeartbeatInterval time.Duration
+	// UpdateInterval is how often the relay asks for the version to run.
+	UpdateInterval time.Duration
 }
 
 const (
@@ -45,6 +47,7 @@ func ConfigFromEnv() (*Config, error) {
 		TraefikListen:     envOr("TRAEFIK_LISTEN", DefaultTraefikListen),
 		PollInterval:      10 * time.Second,
 		HeartbeatInterval: 15 * time.Second,
+		UpdateInterval:    time.Minute,
 	}
 	var errs []error
 	if v := os.Getenv("TUNNEL_PORT"); v != "" {

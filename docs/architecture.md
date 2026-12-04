@@ -16,6 +16,8 @@ Shared packages:
   The three binaries share it, so the contract cannot drift.
 - `tunnelproto/`: the wire format of the agent ↔ relay tunnel (stream headers, UDP datagram layout
   and MAC, self-signed certificates, fingerprint pinning).
+- `selfupdate/`: replaces the agent's or relay's container with a newer image through a helper
+  container, with rollback (see [Updates](#updates)).
 
 ## Principles
 
@@ -23,7 +25,8 @@ Shared packages:
   poll the manager for a declarative desired state and report status. The manager holds no SSH keys
   and never connects to a node. Desired state is idempotent: an agent or relay can restart at any
   time and converges again. A change bumps a revision, and the heartbeat response carries it, so
-  changes are picked up quickly.
+  changes are picked up quickly. Updates work the same way: the manager names a version, and agents
+  and relays replace their own containers.
 - **Every node is behind a relay.** Players and browsers never connect to a node. Nodes publish no
   ports, so they can sit behind NAT, carrier-grade NAT or a closed firewall. The agent dials out to
   its relay, and all traffic comes back through that tunnel.
@@ -44,7 +47,8 @@ A Go binary with an embedded Vue 3 SPA (`manager/public`, built by Vite) and Pos
   free capacity). Users see no relay details.
 - **Admin API** (`/api/admin/...`, role ADMIN, checked against the database on every request so a
   demoted admin loses access right away): users, node and relay CRUD, moving a node to another
-  relay, token rotation, install commands, health, all servers.
+  relay, token rotation, install commands, health, all servers, the global agent and relay versions
+  (`/api/admin/updates`).
 - **Agent API** (`/api/agent/v1/...`) and **relay API** (`/api/relay/v1/...`): bearer tokens, see
   [Protocols](#protocols). Credentials are kept separately, and these routes never accept cookies.
 - **Background loop:** marks nodes and relays OFFLINE after 60 s without a heartbeat, and reconciles
@@ -78,8 +82,9 @@ PostgreSQL, uuid `varchar(36)` ids, unix `bigint` timestamps. Migrations are emb
 | table | key columns |
 |---|---|
 | `user` | id, name (unique), hash, type (LOCAL/GITHUB/DISCORD/CDB), external_id, role (USER/ADMIN), mail, created, lastlogin |
-| `node` | id, name, alias, state (CREATED/ONLINE/OFFLINE/DISABLED), token and registration token hashes, registration_expires, ipv4/ipv6 (where the agent's calls come from, informational), agent_version, docker_version, last_seen, max_servers, desired_revision, revision_applied, relay_id (not null), tunnel_cert_fingerprint, tunnel status and traffic |
-| `relay` | id, name, alias, state, token and registration token hashes, public_ipv4, public_ipv6, relay_version, last_seen, tunnel_port, tunnel_cert_fingerprint, port_range_start/end, desired_revision, revision_applied |
+| `node` | id, name, alias, state (CREATED/ONLINE/OFFLINE/DISABLED), token and registration token hashes, registration_expires, ipv4/ipv6 (where the agent's calls come from, informational), agent_version, docker_version, last_seen, max_servers, desired_revision, revision_applied, relay_id (not null), tunnel_cert_fingerprint, tunnel status and traffic, agent_image, agent_version_override, update_state, update_message |
+| `relay` | id, name, alias, state, token and registration token hashes, public_ipv4, public_ipv6, relay_version, last_seen, tunnel_port, tunnel_cert_fingerprint, port_range_start/end, desired_revision, revision_applied, relay_image, relay_version_override, update_state, update_message |
+| `setting` | key, value: runtime settings, so far the global `agent_version` and `relay_version` |
 | `server` | id, user_id, node_id, relay_id (not null), name, dns_name (unique), port, engine_version, ui_version, jwt_key, mtui_mod_key, admin, state (CREATED/PROVISIONING/SETUP/RUNNING/ERROR/REMOVING/REMOVED), status_message, purge_data, engine/ui state and image, relay_state, relay_message |
 | `audit_log` | id, user_id, node_id, server_id, type, message, timestamp |
 
@@ -151,13 +156,17 @@ The manager shows this command when an admin creates a node. The agent uses the 
   does not mark the game server as down.
 - **Proxies:** `http_proxy`/`https_proxy`/`no_proxy` (both cases) are passed on to the engine and
   mtui; the engine gets `mtui-{shortid}` appended to `no_proxy`.
+- **Self-update:** a third loop asks the manager every minute which version to run and replaces the
+  agent's own container through a helper (see [Updates](#updates)). The engines and mtuis keep
+  running. `SELF_UPDATE=false` turns it off.
 
 ## Relay
 
 A Go program deployed as a docker compose stack with Traefik, both with `network_mode: host`
-(publishing a thousand UDP ports through docker's port mapping is slow and fragile). The manager
-generates the compose file when an admin creates a relay; it contains the relay's credentials and
-Traefik's static config (entrypoints, HTTP→HTTPS redirect, ACME HTTP challenge, HTTP provider).
+(publishing a thousand UDP ports through docker's port mapping is slow and fragile), and an update
+sidecar. The manager generates the compose file when an admin creates a relay; it contains the
+relay's credentials, Traefik's static config (entrypoints, HTTP→HTTPS redirect, ACME HTTP challenge,
+HTTP provider) and the updater.
 
 **Public ports:** `UDP {port_range}` (game traffic), `TCP+UDP 7400` (tunnel), `TCP 80/443`
 (Traefik). Internal only: the HTTP proxy on `127.0.0.1:7480` and the Traefik provider on
@@ -178,6 +187,13 @@ Traefik's static config (entrypoints, HTTP→HTTPS redirect, ACME HTTP challenge
   listener as service. Traefik obtains and renews the certificates.
 - **Status:** per node whether the tunnel is connected, since when, and bytes transferred; per route
   OK or `ERROR(msg)` (e.g. a port already taken on the host).
+- **Updater** (`relay updater`, the same image): the relay faces the internet, so it gets no docker
+  socket. The updater has the socket, but no network (`network_mode: none`) and no credentials. They
+  share `/data/relay/update/`: the relay asks the manager for its version every minute and writes it
+  to `desired.json`; the updater replaces the relay's container when it differs (see
+  [Updates](#updates)), then its own, and writes `status.json` (image, update state), which the
+  relay reports in its heartbeat. It finds the relay as the service `relay` of its own compose
+  project, or by `RELAY_CONTAINER`. Traefik is not updated automatically.
 
 ## Tunnel
 
@@ -204,6 +220,41 @@ The agent dials the relay's tunnel port and keeps the connection open, reconnect
   the payload to `engine-{shortid}:{port}`. Datagrams are authenticated but not encrypted, like the
   Luanti protocol itself.
 
+## Updates
+
+An admin sets the version every agent and every relay should run (Admin → Updates), and can override
+it per node or relay, e.g. to try a release on one node first or to hold one back. A version is an
+image tag or a `sha256:` digest. The manager never names a repository: an agent or relay always
+updates within the repository it was installed from, so a compromised manager cannot make nodes run
+an arbitrary image (it can still pick any tag of that repository). New install commands and compose
+files start at the global version.
+
+- **Asking:** agents and relays call their update endpoint every minute. It lives outside the
+  versioned API and ignores the protocol header, so an agent too old for the manager's protocol still
+  learns its update. Empty means updates are off.
+- **Swapping:** a container cannot replace itself, so the agent (or the relay's updater) pulls the new
+  image and starts a helper container from it, `{name}-updater`, which runs the new binary's
+  `self-update` command with the launcher's mounts (docker socket, data dir) and no network. The
+  helper renames the old container to `{name}-old` and stops it, creates `{name}` from the new image
+  with the old container's settings (env, mounts, networks, restart policy, labels; minus what the
+  old image itself brought and the hostname derived from the old id), starts it and waits for it to
+  become healthy. Then it removes the old container. If the new one exits, restarts or is not healthy
+  within 3 minutes, the helper removes it and starts the old one again.
+- **Healthy** means the new process has had a heartbeat accepted by the manager: after its first one
+  it writes a marker (`update-health.json`) with its start time, which the helper compares with the
+  container's start. The updater updating itself only has to run stably for 10 s.
+- **Results:** the helper records the outcome in the data dir (`update-result.json`); the launcher
+  removes the finished helper. A failed version is retried after an hour; another version right
+  away. The update state (`UPDATING`, `FAILED` with a message) goes to the manager in the heartbeat,
+  together with the image the agent or relay runs, and the UI marks it pending, up to date or failed.
+- **Robustness:** `Replace` is idempotent, and the helper has restart policy `on-failure:3`, so a
+  helper killed half way picks up where it stopped (an existing `{name}-old` and a successor are
+  recognized). The helper's flags are a contract between releases: an old version starts the new
+  version's helper.
+- **Order:** the manager first, then relays, then agents (see [Protocols](#protocols)). Updates follow
+  version *names*: a moving tag like `latest` is not pulled again while it stays the same name, so
+  use fixed tags or digests.
+
 ## Protocols
 
 All calls are REST/HTTPS with JSON; DTOs live in `agentapi/`.
@@ -215,13 +266,27 @@ stored. From then on every call carries `Authorization: Bearer <id>:<secret>`. R
 invalidates the secret and yields a new install command. A relay secret is never accepted on agent
 routes or the other way round.
 
-**Agent** (`agentapi.ProtocolVersion`, sent as a header; incompatible agents get 426 and the UI marks
-the node outdated):
+**Versions:** agents and relays send their protocol version as a header. The manager accepts a range
+(`agentapi.MinProtocolVersion` to `ProtocolVersion`, likewise for relays) and answers anything else
+with 426. The manager is upgraded first; when a protocol version is raised, the minimum stays at the
+previous one until no agent or relay speaks it any more, so they can be updated one by one. The
+update endpoints are outside this check and must never change incompatibly:
+
+| method | endpoint | auth | response |
+|---|---|---|---|
+| GET | `/api/agent/update` | agent bearer | `{version}` |
+| GET | `/api/relay/update` | relay bearer | `{version}` |
+
+The tunnel has a version of its own (`tunnelproto.Version`, in the hello and every stream header),
+fixed at 1 so far. When it changes, the agent will offer its versions through TLS ALPN and the relay
+pick one; an agent that offers none speaks 1. That is why relays are updated before agents.
+
+**Agent** (`agentapi.ProtocolVersion`):
 
 | method | endpoint | body | response |
 |---|---|---|---|
 | POST | `/api/agent/v1/register` | `{agent_id, registration_token, agent_version, docker_version}` | `{agent_secret}` |
-| POST | `/api/agent/v1/heartbeat` | `{agent_version, disk_free, containers[], tunnel_cert_fingerprint, tunnel?}` | `{desired_revision}` |
+| POST | `/api/agent/v1/heartbeat` | `{agent_version, agent_image?, update?, disk_free, containers[], tunnel_cert_fingerprint, tunnel?}` | `{desired_revision}` |
 | GET | `/api/agent/v1/desired-state` | — | `{revision, relay?:{endpoint, cert_fingerprint}, servers:[{id, fqdn, port, engine_version, ui_version, jwt_key, mtui_mod_key, admin, state: PRESENT\|ABSENT, purge_data}]}` |
 | POST | `/api/agent/v1/status` | `{revision_applied, servers:[{id, state, message, engine, ui}]}` | — |
 
@@ -232,7 +297,7 @@ the node outdated):
 | method | endpoint | body | response |
 |---|---|---|---|
 | POST | `/api/relay/v1/register` | `{relay_id, registration_token, relay_version, public_ipv4, public_ipv6, tunnel_cert_fingerprint}` | `{relay_secret}` |
-| POST | `/api/relay/v1/heartbeat` | `{relay_version, public_ipv4, public_ipv6, tunnel_cert_fingerprint}` | `{desired_revision}` |
+| POST | `/api/relay/v1/heartbeat` | `{relay_version, relay_image?, update?, public_ipv4, public_ipv6, tunnel_cert_fingerprint}` | `{desired_revision}` |
 | GET | `/api/relay/v1/desired-state` | — | `{revision, tunnel_port, nodes:[{node_id, cert_fingerprint}], udp_routes:[{server_id, public_port, node_id}], http_routes:[{server_id, fqdn, node_id}]}` |
 | POST | `/api/relay/v1/status` | `{revision_applied, nodes:[{node_id, connected, since, rx_bytes, tx_bytes}], routes:[{server_id, state, message}]}` | — |
 
@@ -251,8 +316,9 @@ going OFFLINE changes no desired state: its servers show "relay offline" and not
 | component | env vars |
 |---|---|
 | manager | `BASEURL`, `JWT_KEY`, `COOKIE_SECURE`, `WEBDEV`, `ADMIN_USERS`, `TRUST_PROXY`, `DEFAULT_ENGINE_VERSION`, `DEFAULT_UI_VERSION`, `GITHUB_CLIENTID/SECRET`, `DISCORD_CLIENTID/SECRET`, `CDB_CLIENTID/SECRET`, `DNS_PROVIDER` (hetzner\|none), `HETZNER_DNS_TOKEN`, `HETZNER_ZONE_NAME`, `SERVER_DOMAIN_SUFFIX`, `AGENT_IMAGE`, `RELAY_IMAGE`, `ACME_EMAIL`, `PG*`, `LOGLEVEL` |
-| agent | `MANAGER_URL`, `AGENT_ID`, `AGENT_TOKEN`, `DATA_DIR`, `AGENT_CONTAINER`, `POLL_INTERVAL`, `ENGINE_IMAGE`, `UI_IMAGE`, `MTUI_FEATURES`, `PROVISION_GAME`, proxy vars, `LOGLEVEL` |
+| agent | `MANAGER_URL`, `AGENT_ID`, `AGENT_TOKEN`, `DATA_DIR`, `AGENT_CONTAINER`, `POLL_INTERVAL`, `ENGINE_IMAGE`, `UI_IMAGE`, `MTUI_FEATURES`, `PROVISION_GAME`, `SELF_UPDATE`, proxy vars, `LOGLEVEL` |
 | relay | `MANAGER_URL`, `RELAY_ID`, `RELAY_TOKEN`, `DATA_DIR`, `PUBLIC_IPV4/6`, `TUNNEL_PORT`, `HTTP_LISTEN`, `TRAEFIK_LISTEN`, `POLL_INTERVAL`, `LOGLEVEL` |
+| relay updater | `DATA_DIR`, `RELAY_CONTAINER`, `UPDATER_CONTAINER` (default: its hostname), `LOGLEVEL` |
 
 Traefik is configured by flags in the generated compose file.
 
@@ -267,6 +333,11 @@ Traefik is configured by flags in the generated compose file.
   bandwidth limit how many players it can carry. Even a single-host setup needs a relay (it can run on
   the node itself, see `docker-compose.yml`).
 - **No mtui without a domain suffix.**
+- **Updates interrupt play:** an agent update drops its tunnel for a few seconds, so the players on
+  that node are disconnected; a relay update interrupts every server behind it. There is no
+  maintenance window yet.
+- **Swapped containers drift from their compose file:** an updated relay container runs a newer
+  image than the compose file names; `docker compose up` would recreate it with the old one.
 
 ## Testing
 
@@ -278,6 +349,8 @@ Traefik is configured by flags in the generated compose file.
   including WebSockets, reconnects, rejected certificates, forged datagrams and key rotation.
 - `go test -tags e2e ./agent/reconcile/`: the reconciler against the real docker daemon and images
   (see `e2e_test.go` for how to run it).
+- `go test -tags e2e ./selfupdate/`: container swaps against the real docker daemon: success,
+  rollback, host networking, and the full flow through a helper built from the relay binary.
 - `scripts/e2e-relay.sh up|down`: end to end in its own compose project: relay, Traefik, a node and a
   server; checks a Luanti client handshake through `localhost:{port}` and mtui through Traefik.
 

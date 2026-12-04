@@ -24,7 +24,7 @@ func nodeFrom(r *http.Request) *types.Node {
 // agentRoutes mounts the agent API. These routes never look at cookies.
 func (a *Api) agentRoutes(r *mux.Router) {
 	ar := r.PathPrefix(agentapi.BasePath).Subrouter()
-	ar.Use(requireProtocol(agentapi.ProtocolHeader, agentapi.ProtocolVersion))
+	ar.Use(requireProtocol(agentapi.ProtocolHeader, agentapi.MinProtocolVersion, agentapi.ProtocolVersion))
 	ar.HandleFunc("/register", a.AgentRegister).Methods(http.MethodPost)
 
 	authed := ar.NewRoute().Subrouter()
@@ -36,16 +36,21 @@ func (a *Api) agentRoutes(r *mux.Router) {
 	ar.PathPrefix("/").HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		SendError(w, http.StatusNotFound, errors.New("not found"))
 	})
+
+	// outside the versioned API and its protocol check: an outdated agent
+	// must still learn which version to update to
+	r.Handle(agentapi.UpdatePath, a.requireAgent(http.HandlerFunc(a.AgentUpdate))).Methods(http.MethodGet)
 }
 
-// requireProtocol answers 426 to clients speaking another protocol version.
-func requireProtocol(header string, version int) func(http.Handler) http.Handler {
+// requireProtocol answers 426 to clients speaking a protocol version outside
+// [minVersion, maxVersion].
+func requireProtocol(header string, minVersion, maxVersion int) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			v, err := strconv.Atoi(r.Header.Get(header))
-			if err != nil || v != version {
+			if err != nil || v < minVersion || v > maxVersion {
 				SendError(w, http.StatusUpgradeRequired, fmt.Errorf(
-					"protocol %q not supported, manager speaks %d", r.Header.Get(header), version))
+					"protocol %q not supported, manager speaks %d to %d", r.Header.Get(header), minVersion, maxVersion))
 				return
 			}
 			next.ServeHTTP(w, r)
@@ -120,5 +125,12 @@ func (a *Api) AgentStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	if !a.sendAgentError(w, a.core.ApplyStatus(nodeFrom(r), req)) {
 		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+func (a *Api) AgentUpdate(w http.ResponseWriter, r *http.Request) {
+	info, err := a.core.AgentUpdate(nodeFrom(r))
+	if !a.sendAgentError(w, err) {
+		SendJSON(w, info)
 	}
 }

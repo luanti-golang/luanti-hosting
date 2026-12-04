@@ -39,6 +39,7 @@ func StatusCode(err error) int {
 // Base is a JSON client for one of the manager's versioned machine APIs: it
 // sends the protocol header, the bearer value and maps error answers.
 type Base struct {
+	rootURL        string // the manager, for the unversioned update endpoint
 	baseURL        string
 	http           *http.Client
 	auth           string
@@ -49,6 +50,7 @@ type Base struct {
 // NewBase creates a client for the API below basePath of the manager at baseURL.
 func NewBase(baseURL, basePath, protocolHeader string, protocolVersion int) *Base {
 	return &Base{
+		rootURL:        strings.TrimRight(baseURL, "/"),
 		baseURL:        strings.TrimRight(baseURL, "/") + basePath,
 		http:           &http.Client{Timeout: 30 * time.Second},
 		protocolHeader: protocolHeader,
@@ -95,9 +97,26 @@ func (c *Client) Status(ctx context.Context, report *agentapi.StatusReport) erro
 	return c.Call(ctx, http.MethodPost, "/status", true, report, nil)
 }
 
-// Call sends body as JSON to path and decodes the answer into out, if both
-// are set. authed calls carry the Authorization value.
+// Update asks which version of its image the agent should run. It works for
+// agents too old for the manager's protocol.
+func (c *Client) Update(ctx context.Context) (*agentapi.UpdateInfo, error) {
+	resp := &agentapi.UpdateInfo{}
+	return resp, c.CallRoot(ctx, http.MethodGet, agentapi.UpdatePath, true, nil, resp)
+}
+
+// Call sends body as JSON to path below the API's base path and decodes the
+// answer into out, if both are set. authed calls carry the Authorization value.
 func (c *Base) Call(ctx context.Context, method, path string, authed bool, body, out any) error {
+	return c.do(ctx, method, c.baseURL+path, authed, body, out)
+}
+
+// CallRoot is Call for a path below the manager's root, outside the API's
+// base path.
+func (c *Base) CallRoot(ctx context.Context, method, path string, authed bool, body, out any) error {
+	return c.do(ctx, method, c.rootURL+path, authed, body, out)
+}
+
+func (c *Base) do(ctx context.Context, method, url string, authed bool, body, out any) error {
 	var rd io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
@@ -106,7 +125,7 @@ func (c *Base) Call(ctx context.Context, method, path string, authed bool, body,
 		}
 		rd = bytes.NewReader(b)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, rd)
+	req, err := http.NewRequestWithContext(ctx, method, url, rd)
 	if err != nil {
 		return err
 	}
@@ -139,7 +158,7 @@ func (c *Base) Call(ctx context.Context, method, path string, authed bool, body,
 		return nil
 	}
 	if err = json.NewDecoder(resp.Body).Decode(out); err != nil {
-		return fmt.Errorf("decode %s response: %w", path, err)
+		return fmt.Errorf("decode %s response: %w", url, err)
 	}
 	return nil
 }

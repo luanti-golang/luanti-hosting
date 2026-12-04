@@ -153,7 +153,7 @@ func (a *Api) AssignNodeRelay(w http.ResponseWriter, r *http.Request) {
 // accepted on agent routes or the other way round.
 func (a *Api) relayRoutes(r *mux.Router) {
 	rr := r.PathPrefix(agentapi.RelayBasePath).Subrouter()
-	rr.Use(requireProtocol(agentapi.RelayProtocolHeader, agentapi.RelayProtocolVersion))
+	rr.Use(requireProtocol(agentapi.RelayProtocolHeader, agentapi.MinRelayProtocolVersion, agentapi.RelayProtocolVersion))
 	rr.HandleFunc("/register", a.RelayRegister).Methods(http.MethodPost)
 
 	authed := rr.NewRoute().Subrouter()
@@ -165,6 +165,16 @@ func (a *Api) relayRoutes(r *mux.Router) {
 	rr.PathPrefix("/").HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		SendError(w, http.StatusNotFound, errors.New("not found"))
 	})
+
+	// like the agent's: outside the versioned API, so outdated relays update
+	r.Handle(agentapi.RelayUpdatePath, a.requireRelay(http.HandlerFunc(a.RelayUpdate))).Methods(http.MethodGet)
+}
+
+func (a *Api) RelayUpdate(w http.ResponseWriter, r *http.Request) {
+	info, err := a.core.RelayUpdate(relayFrom(r))
+	if !a.sendRelayError(w, err) {
+		SendJSON(w, info)
+	}
 }
 
 // requireRelay checks "Authorization: Bearer <relay_id>:<secret>".

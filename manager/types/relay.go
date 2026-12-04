@@ -34,6 +34,12 @@ type Relay struct {
 	DesiredRevision       int64      `json:"desired_revision" gorm:"column:desired_revision"`
 	RevisionApplied       int64      `json:"revision_applied" gorm:"column:revision_applied"`
 	Created               int64      `json:"created" gorm:"column:created"`
+
+	// RelayImage is the image the relay runs, as its updater reported it.
+	RelayImage           string `json:"relay_image" gorm:"column:relay_image"`
+	RelayVersionOverride string `json:"relay_version_override" gorm:"column:relay_version_override"`
+	UpdateState          string `json:"update_state" gorm:"column:update_state"`
+	UpdateMessage        string `json:"update_message" gorm:"column:update_message"`
 }
 
 func (*Relay) TableName() string {

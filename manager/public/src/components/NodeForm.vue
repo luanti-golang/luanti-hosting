@@ -22,6 +22,14 @@ const n = defineModel<NodeSettings>({ required: true });
 			<input class="form-control" type="number" min="0" v-model.number="n.max_servers">
 			<div class="form-text">0 drains the node: it keeps its servers but gets no new ones.</div>
 		</div>
+		<div class="col-md-8" v-if="!create">
+			<label class="form-label">Agent version override</label>
+			<input class="form-control" v-model.trim="n.agent_version_override" placeholder="follow the global version">
+			<div class="form-text">
+				An image tag or digest this node's agent runs instead of the
+				<router-link to="/admin/updates">global version</router-link>: try a release here first, or hold the node back.
+			</div>
+		</div>
 		<div class="col-md-8" v-if="create">
 			<label class="form-label">Relay</label>
 			<select class="form-select" v-model="n.relay_id" required>

@@ -21,6 +21,8 @@ import (
 	"github.com/luanti-hosting/luanti-hosting/relay/traefik"
 	"github.com/luanti-hosting/luanti-hosting/relay/tunnel"
 	"github.com/luanti-hosting/luanti-hosting/relay/udp"
+	"github.com/luanti-hosting/luanti-hosting/relay/updater"
+	"github.com/luanti-hosting/luanti-hosting/selfupdate"
 	"github.com/luanti-hosting/luanti-hosting/tunnelproto"
 	"github.com/sirupsen/logrus"
 )
@@ -48,6 +50,8 @@ type Relay struct {
 	mu       sync.Mutex
 	revision int64 // last desired revision the manager announced
 	trigger  chan struct{}
+
+	healthWritten bool // owned by the heartbeat loop
 
 	// owned by the reconcile loop
 	desired     *agentapi.RelayDesiredState
@@ -108,6 +112,9 @@ func (r *Relay) Run(ctx context.Context) error {
 	var wg sync.WaitGroup
 	wg.Go(func() { r.heartbeatLoop(ctx) })
 	wg.Go(func() { r.reconcileLoop(ctx) })
+	if r.cfg.UpdateInterval > 0 {
+		wg.Go(func() { r.updateLoop(ctx) })
+	}
 	wg.Wait()
 	return nil
 }
@@ -183,14 +190,26 @@ func (r *Relay) heartbeatLoop(ctx context.Context) {
 }
 
 func (r *Relay) heartbeat(ctx context.Context) error {
-	resp, err := r.api.Heartbeat(ctx, &agentapi.RelayHeartbeatRequest{
+	req := &agentapi.RelayHeartbeatRequest{
 		RelayVersion:          r.version,
 		PublicIPv4:            r.cfg.PublicIPv4,
 		PublicIPv6:            r.cfg.PublicIPv6,
 		TunnelCertFingerprint: r.fingerprint,
-	})
+	}
+	if st := updater.ReadStatus(r.cfg.DataDir); st != nil {
+		req.RelayImage, req.Update = st.Image, st.Update
+	}
+	resp, err := r.api.Heartbeat(ctx, req)
 	if err != nil {
 		return err
+	}
+	if !r.healthWritten {
+		// the manager accepts this relay: an update to it succeeded
+		if err := selfupdate.WriteHealth(updater.HealthPath(r.cfg.DataDir), r.version); err != nil {
+			logrus.WithError(err).Warn("writing the update health marker failed")
+		} else {
+			r.healthWritten = true
+		}
 	}
 	r.mu.Lock()
 	changed := resp.DesiredRevision != r.revision
@@ -350,9 +369,30 @@ func describe(msg string, err error) string {
 	case http.StatusForbidden:
 		return msg + ": the relay is disabled in the manager"
 	case http.StatusUpgradeRequired:
-		return msg + ": this relay is outdated, update its image"
+		return msg + ": this relay is too old for the manager; its updater updates it once the manager names a version, otherwise update its image by hand"
 	}
 	return msg
+}
+
+// updateLoop passes the version the manager wants on to the updater sidecar,
+// which replaces the relay's container. The relay itself has no docker socket.
+func (r *Relay) updateLoop(ctx context.Context) {
+	wait := min(10*time.Second, r.cfg.UpdateInterval)
+	for sleep(ctx, wait) {
+		wait = r.cfg.UpdateInterval
+		info, err := r.api.Update(ctx)
+		if err != nil {
+			logrus.WithError(err).Warn(describe("asking for updates failed", err))
+			continue
+		}
+		if info.Version != "" && !agentapi.ValidUpdateVersion(info.Version) {
+			logrus.WithField("version", info.Version).Warn("the manager named an invalid version")
+			continue
+		}
+		if err = updater.WriteDesired(r.cfg.DataDir, info.Version); err != nil {
+			logrus.WithError(err).Error("recording the desired version failed")
+		}
+	}
 }
 
 func nextBackoff(d time.Duration) time.Duration {

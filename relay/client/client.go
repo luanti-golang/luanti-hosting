@@ -45,3 +45,10 @@ func (c *Client) DesiredState(ctx context.Context) (*agentapi.RelayDesiredState,
 func (c *Client) Status(ctx context.Context, report *agentapi.RelayStatusReport) error {
 	return c.Call(ctx, http.MethodPost, "/status", true, report, nil)
 }
+
+// Update asks which version of its image the relay should run. It works for
+// relays too old for the manager's protocol.
+func (c *Client) Update(ctx context.Context) (*agentapi.UpdateInfo, error) {
+	resp := &agentapi.UpdateInfo{}
+	return resp, c.CallRoot(ctx, http.MethodGet, agentapi.RelayUpdatePath, true, nil, resp)
+}

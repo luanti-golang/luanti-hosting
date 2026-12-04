@@ -35,6 +35,8 @@ type RelaySettings struct {
 	// ACMEEmail only goes into the generated compose file and is not stored;
 	// empty uses ACME_EMAIL.
 	ACMEEmail string `json:"acme_email"`
+	// RelayVersionOverride replaces the global relay version; empty follows it
+	RelayVersionOverride string `json:"relay_version_override"`
 }
 
 var emailLike = regexp.MustCompile(`^[^\s@"']+@[^\s@"']+$`)
@@ -58,7 +60,7 @@ func (c *Core) validateRelaySettings(s *RelaySettings) error {
 	if s.ACMEEmail != "" && !emailLike.MatchString(s.ACMEEmail) {
 		return invalid("acme email is not a valid address")
 	}
-	return nil
+	return validateUpdateVersion("relay version", s.RelayVersionOverride)
 }
 
 // acmeEmail picks the email for the compose file. Traefik cannot get
@@ -101,6 +103,7 @@ func (c *Core) CreateRelay(s *RelaySettings, adminID string) (*types.Relay, stri
 		PortRangeStart:        s.PortRangeStart,
 		PortRangeEnd:          s.PortRangeEnd,
 		DesiredRevision:       1,
+		RelayVersionOverride:  s.RelayVersionOverride,
 	}
 	if err = c.repos.RelayRepo.Insert(r); err != nil {
 		if isUniqueViolation(err, "relay_name") {
@@ -148,6 +151,8 @@ func (c *Core) UpdateRelay(id string, s *RelaySettings, adminID string) (*types.
 			"port_range_start": s.PortRangeStart,
 			"port_range_end":   s.PortRangeEnd,
 			"tunnel_port":      s.TunnelPort,
+
+			"relay_version_override": s.RelayVersionOverride,
 		}
 		if err = tx.RelayRepo.UpdateColumns(id, cols); err != nil {
 			return err
@@ -282,7 +287,7 @@ func (c *Core) DeleteRelay(id, adminID string) error {
 }
 
 // RelayCompose is the docker-compose.yml an admin runs on the relay host: the
-// relay and Traefik in front of it for mtui. acmeEmail is the address for
+// relay, its updater and Traefik in front of it for mtui. acmeEmail is the address for
 // Traefik's certificates; the registration token is the one-time token from
 // CreateRelay or RotateRelayToken.
 func (c *Core) RelayCompose(r *types.Relay, registrationToken, acmeEmail string) (string, error) {
@@ -291,10 +296,11 @@ func (c *Core) RelayCompose(r *types.Relay, registrationToken, acmeEmail string)
 		return "", err
 	}
 	q := yamlString
+	image := c.installImage(c.cfg.RelayImage, db.SettingRelayVersion)
 	var b strings.Builder
 	fmt.Fprintf(&b, "services:\n")
 	fmt.Fprintf(&b, "  relay:\n")
-	fmt.Fprintf(&b, "    image: %s\n", q(c.cfg.RelayImage))
+	fmt.Fprintf(&b, "    image: %s\n", q(image))
 	fmt.Fprintf(&b, "    network_mode: host\n")
 	fmt.Fprintf(&b, "    restart: unless-stopped\n")
 	fmt.Fprintf(&b, "    volumes: [\"/data/relay:/data/relay\"]\n")
@@ -303,6 +309,15 @@ func (c *Core) RelayCompose(r *types.Relay, registrationToken, acmeEmail string)
 	fmt.Fprintf(&b, "      RELAY_ID: %s\n", q(r.ID))
 	fmt.Fprintf(&b, "      RELAY_TOKEN: %s\n", q(registrationToken))
 	fmt.Fprintf(&b, "      TUNNEL_PORT: %s\n", q(strconv.Itoa(r.TunnelPort)))
+	// the updater replaces the relay container when the manager names a new
+	// version. It holds the docker socket, so the public-facing relay does not;
+	// they share only the data dir, where the relay leaves the wanted version
+	fmt.Fprintf(&b, "  updater:\n")
+	fmt.Fprintf(&b, "    image: %s\n", q(image))
+	fmt.Fprintf(&b, "    restart: unless-stopped\n")
+	fmt.Fprintf(&b, "    command: [\"updater\"]\n")
+	fmt.Fprintf(&b, "    network_mode: none\n")
+	fmt.Fprintf(&b, "    volumes: [\"/var/run/docker.sock:/var/run/docker.sock\", \"/data/relay:/data/relay\"]\n")
 	fmt.Fprintf(&b, "  traefik:\n")
 	fmt.Fprintf(&b, "    image: %s\n", q(TraefikImage))
 	fmt.Fprintf(&b, "    network_mode: host\n")
@@ -435,13 +450,13 @@ func (c *Core) RelayHeartbeat(r *types.Relay, req *agentapi.RelayHeartbeatReques
 		return nil, err
 	}
 	ipv4, ipv6 := reportedIPs(req.PublicIPv4, req.PublicIPv6, remoteIP)
-	cols := map[string]any{
-		"relay_version": req.RelayVersion,
-		"public_ipv4":   ipv4,
-		"public_ipv6":   ipv6,
-		"last_seen":     time.Now().Unix(),
-		"state":         types.RelayStateOnline,
-	}
+	cols := updateColumns(req.Update)
+	cols["relay_version"] = req.RelayVersion
+	cols["relay_image"] = reportedImage(req.RelayImage)
+	cols["public_ipv4"] = ipv4
+	cols["public_ipv6"] = ipv6
+	cols["last_seen"] = time.Now().Unix()
+	cols["state"] = types.RelayStateOnline
 	fpChanged := fp != "" && fp != r.TunnelCertFingerprint
 	if fpChanged {
 		cols["tunnel_cert_fingerprint"] = fp

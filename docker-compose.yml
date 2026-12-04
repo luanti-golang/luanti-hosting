@@ -70,6 +70,8 @@ services:
       AGENT_ID: ${AGENT_ID:-}
       AGENT_TOKEN: ${AGENT_TOKEN:-}
       DATA_DIR: ${AGENT_DATA_DIR:-/tmp/luanti-hosting-data}
+      # runs from source in a golang container: there is no agent image to update
+      SELF_UPDATE: "false"
       LOGLEVEL: debug
       NO_PROXY: "localhost,manager"
       no_proxy: "localhost,manager"

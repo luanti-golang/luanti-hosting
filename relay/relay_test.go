@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"testing"
@@ -122,6 +123,7 @@ func TestRelay(t *testing.T) {
 		TunnelPort:        freeTCP(t),
 		HTTPListen:        "127.0.0.1:" + strconv.Itoa(freeTCP(t)),
 		TraefikListen:     traefikAddr,
+		TraefikFile:       filepath.Join(t.TempDir(), "luanti-relay.yml"),
 		PollInterval:      20 * time.Millisecond,
 		HeartbeatInterval: 20 * time.Millisecond,
 	}
@@ -162,6 +164,13 @@ func TestRelay(t *testing.T) {
 		tc := &traefik.Config{}
 		require.NoError(t, json.NewDecoder(resp.Body).Decode(tc))
 		assert.Equal(t, "Host(`world.luanti.example`)", tc.HTTP.Routers["server-s1"].Rule)
+
+		// ... and so has the file for an existing Traefik's file provider
+		b, err := os.ReadFile(cfg.TraefikFile)
+		require.NoError(t, err)
+		fc := &traefik.Config{}
+		require.NoError(t, json.Unmarshal(b, fc))
+		assert.Equal(t, tc, fc)
 
 		// the proxy answers 502 while the node is not connected
 		req, _ := http.NewRequest("GET", "http://"+cfg.HTTPListen+"/", nil)
@@ -216,6 +225,37 @@ func TestConfigFromEnv(t *testing.T) {
 	assert.Equal(t, "/data", cfg.DataDir)
 	assert.Equal(t, relay.DefaultHTTPListen, cfg.HTTPListen)
 	assert.Equal(t, relay.DefaultTraefikListen, cfg.TraefikListen)
+	assert.Equal(t, traefik.Options{
+		EntryPoint: "websecure", CertResolver: "le", BackendURL: "http://" + relay.DefaultHTTPListen,
+	}, cfg.Traefik)
+	assert.Empty(t, cfg.TraefikFile)
+
+	// an existing Traefik, reached over the docker bridge, with a wildcard certificate
+	t.Setenv("HTTP_LISTEN", "172.17.0.1:7480")
+	t.Setenv("TRAEFIK_ENTRYPOINT", "https")
+	t.Setenv("TRAEFIK_CERTRESOLVER", "")
+	t.Setenv("TRAEFIK_BACKEND_URL", "http://host.docker.internal:7480")
+	t.Setenv("TRAEFIK_FILE", "/traefik-dynamic/luanti-relay.yml")
+	cfg, err = relay.ConfigFromEnv()
+	require.NoError(t, err)
+	assert.Equal(t, traefik.Options{
+		EntryPoint: "https", CertResolver: "", BackendURL: "http://host.docker.internal:7480",
+	}, cfg.Traefik)
+	assert.Equal(t, "/traefik-dynamic/luanti-relay.yml", cfg.TraefikFile)
+
+	t.Setenv("TRAEFIK_ENTRYPOINT", "a b")
+	t.Setenv("TRAEFIK_CERTRESOLVER", "le`")
+	t.Setenv("TRAEFIK_BACKEND_URL", "host:7480")
+	t.Setenv("TRAEFIK_FILE", "/traefik-dynamic/luanti-relay.json")
+	_, err = relay.ConfigFromEnv()
+	assert.ErrorContains(t, err, "TRAEFIK_ENTRYPOINT")
+	assert.ErrorContains(t, err, "TRAEFIK_CERTRESOLVER")
+	assert.ErrorContains(t, err, "TRAEFIK_BACKEND_URL")
+	assert.ErrorContains(t, err, "TRAEFIK_FILE")
+	for _, k := range []string{"HTTP_LISTEN", "TRAEFIK_ENTRYPOINT", "TRAEFIK_BACKEND_URL", "TRAEFIK_FILE"} {
+		t.Setenv(k, "")
+	}
+	os.Unsetenv("TRAEFIK_CERTRESOLVER")
 
 	t.Setenv("TUNNEL_PORT", "nope")
 	t.Setenv("RELAY_ID", "")

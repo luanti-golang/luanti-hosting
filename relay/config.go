@@ -2,9 +2,14 @@ package relay
 
 import (
 	"errors"
+	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
+
+	"github.com/luanti-hosting/luanti-hosting/relay/traefik"
 )
 
 type Config struct {
@@ -21,6 +26,12 @@ type Config struct {
 	HTTPListen string
 	// TraefikListen serves Traefik's dynamic configuration.
 	TraefikListen string
+	// Traefik is what goes into the dynamic configuration: entrypoint, cert
+	// resolver and the URL Traefik reaches HTTPListen at.
+	Traefik traefik.Options
+	// TraefikFile, if set, is where the relay also writes the dynamic
+	// configuration, for an existing Traefik's file provider.
+	TraefikFile string
 
 	PollInterval      time.Duration
 	HeartbeatInterval time.Duration
@@ -45,6 +56,7 @@ func ConfigFromEnv() (*Config, error) {
 		TunnelPort:        DefaultTunnelPort,
 		HTTPListen:        envOr("HTTP_LISTEN", DefaultHTTPListen),
 		TraefikListen:     envOr("TRAEFIK_LISTEN", DefaultTraefikListen),
+		TraefikFile:       os.Getenv("TRAEFIK_FILE"),
 		PollInterval:      10 * time.Second,
 		HeartbeatInterval: 15 * time.Second,
 		UpdateInterval:    time.Minute,
@@ -64,6 +76,30 @@ func ConfigFromEnv() (*Config, error) {
 		}
 		cfg.PollInterval = d
 	}
+	cfg.Traefik = traefik.Options{
+		EntryPoint:   envOr("TRAEFIK_ENTRYPOINT", traefik.DefaultEntryPoint),
+		CertResolver: traefik.DefaultCertResolver,
+		BackendURL:   envOr("TRAEFIK_BACKEND_URL", "http://"+cfg.HTTPListen),
+	}
+	// set but empty means no resolver
+	if v, ok := os.LookupEnv("TRAEFIK_CERTRESOLVER"); ok {
+		cfg.Traefik.CertResolver = v
+	}
+	if u, err := url.Parse(cfg.Traefik.BackendURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		errs = append(errs, errors.New("TRAEFIK_BACKEND_URL must be an http(s) URL"))
+	}
+	if !validName(cfg.Traefik.EntryPoint) {
+		errs = append(errs, errors.New("TRAEFIK_ENTRYPOINT must be a Traefik entrypoint name"))
+	}
+	if cfg.Traefik.CertResolver != "" && !validName(cfg.Traefik.CertResolver) {
+		errs = append(errs, errors.New("TRAEFIK_CERTRESOLVER must be a Traefik resolver name"))
+	}
+	if f := cfg.TraefikFile; f != "" {
+		// Traefik's file provider reads only these; the JSON the relay writes is valid YAML
+		if ext := strings.ToLower(filepath.Ext(f)); ext != ".yml" && ext != ".yaml" {
+			errs = append(errs, errors.New("TRAEFIK_FILE must end in .yml or .yaml"))
+		}
+	}
 	if cfg.ManagerURL == "" {
 		errs = append(errs, errors.New("MANAGER_URL is required"))
 	}
@@ -78,4 +114,17 @@ func envOr(key, def string) string {
 		return v
 	}
 	return def
+}
+
+// validName accepts names usable in Traefik's static and dynamic config.
+func validName(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' || r == '.') {
+			return false
+		}
+	}
+	return true
 }

@@ -59,6 +59,7 @@ type Relay struct {
 	tunnelErr   error
 	httpServers []*http.Server
 	httpErr     error
+	traefikErr  error // writing TRAEFIK_FILE failed
 	lastReport  []byte
 	lastSent    time.Time
 }
@@ -69,7 +70,7 @@ func New(cfg *Config, version string) *Relay {
 		version: version,
 		api:     client.New(cfg.ManagerURL),
 		trigger: make(chan struct{}, 1),
-		traefik: traefik.NewProvider("http://" + cfg.HTTPListen),
+		traefik: traefik.NewProvider(cfg.Traefik, cfg.TraefikFile),
 	}
 	return r
 }
@@ -273,7 +274,14 @@ func (r *Relay) apply(ds *agentapi.RelayDesiredState) *agentapi.RelayStatusRepor
 	r.tunnel.SetNodes(ds.Nodes)
 	routes := r.udp.Apply(ds.UDPRoutes)
 	r.proxy.SetRoutes(ds.HTTPRoutes)
-	r.traefik.SetRoutes(ds.HTTPRoutes)
+	if err := r.traefik.SetRoutes(ds.HTTPRoutes); err != nil {
+		if r.traefikErr == nil || r.traefikErr.Error() != err.Error() {
+			logrus.WithError(err).WithField("file", r.cfg.TraefikFile).Error("updating traefik's config failed")
+		}
+		r.traefikErr = err
+	} else {
+		r.traefikErr = nil
+	}
 	r.ensureHTTP()
 
 	hasHTTP := map[string]bool{}
@@ -287,6 +295,8 @@ func (r *Relay) apply(ds *agentapi.RelayDesiredState) *agentapi.RelayStatusRepor
 			rt.State, rt.Message = "ERROR", r.tunnelErr.Error()
 		case rt.State == "OK" && hasHTTP[rt.ServerID] && r.httpErr != nil:
 			rt.State, rt.Message = "ERROR", r.httpErr.Error()
+		case rt.State == "OK" && hasHTTP[rt.ServerID] && r.traefikErr != nil:
+			rt.State, rt.Message = "ERROR", r.traefikErr.Error()
 		}
 	}
 	return &agentapi.RelayStatusReport{

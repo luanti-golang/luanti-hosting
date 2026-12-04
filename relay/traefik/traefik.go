@@ -1,11 +1,17 @@
-// Package traefik serves Traefik's dynamic configuration for the relay's HTTP
-// routes. Traefik's HTTP provider polls it; Traefik terminates TLS and sends
-// every routed request to the relay's plain HTTP listener.
+// Package traefik produces Traefik's dynamic configuration for the relay's HTTP
+// routes. Traefik reads it from the HTTP endpoint (the bundled Traefik polls
+// it) or from a file in a directory watched by an existing Traefik's file
+// provider. Traefik terminates TLS and sends every routed request to the
+// relay's plain HTTP listener.
 package traefik
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -16,11 +22,24 @@ import (
 const (
 	// Path is where Traefik's HTTP provider fetches the configuration; the
 	// generated compose file points --providers.http.endpoint here.
-	Path         = "/traefik/config"
-	EntryPoint   = "websecure"
-	CertResolver = "le"
-	serviceName  = "relay"
+	Path = "/traefik/config"
+	// DefaultEntryPoint and DefaultCertResolver match the bundled Traefik.
+	DefaultEntryPoint   = "websecure"
+	DefaultCertResolver = "le"
+	serviceName         = "relay"
 )
+
+// Options are the parts of the configuration that depend on the Traefik in
+// front of the relay.
+type Options struct {
+	EntryPoint string
+	// CertResolver is the ACME resolver for the routers' certificates. Empty
+	// enables TLS without a resolver: Traefik serves a matching certificate
+	// it already has (e.g. a wildcard) or its default one.
+	CertResolver string
+	// BackendURL is where Traefik reaches the relay's HTTP listener.
+	BackendURL string
+}
 
 // Config is the part of Traefik's dynamic configuration the relay writes.
 type Config struct {
@@ -40,7 +59,7 @@ type Router struct {
 }
 
 type TLS struct {
-	CertResolver string `json:"certResolver"`
+	CertResolver string `json:"certResolver,omitempty"`
 }
 
 type Service struct {
@@ -59,8 +78,8 @@ type LBServer struct {
 var hostnameRegex = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$`)
 
 // Generate builds the configuration: one router per route with a valid host
-// name, all pointing at the relay's HTTP listener at backendURL.
-func Generate(routes []agentapi.HTTPRoute, backendURL string) *Config {
+// name, all pointing at the relay's HTTP listener.
+func Generate(routes []agentapi.HTTPRoute, o Options) *Config {
 	cfg := &Config{HTTP: HTTPConfig{Routers: map[string]Router{}}}
 	for _, r := range routes {
 		fqdn := strings.ToLower(strings.TrimSuffix(r.FQDN, "."))
@@ -69,14 +88,14 @@ func Generate(routes []agentapi.HTTPRoute, backendURL string) *Config {
 		}
 		cfg.HTTP.Routers["server-"+routerName(r.ServerID)] = Router{
 			Rule:        "Host(`" + fqdn + "`)",
-			EntryPoints: []string{EntryPoint},
+			EntryPoints: []string{o.EntryPoint},
 			Service:     serviceName,
-			TLS:         &TLS{CertResolver: CertResolver},
+			TLS:         &TLS{CertResolver: o.CertResolver},
 		}
 	}
 	if len(cfg.HTTP.Routers) > 0 {
 		cfg.HTTP.Services = map[string]Service{serviceName: {LoadBalancer: LoadBalancer{
-			Servers:        []LBServer{{URL: backendURL}},
+			Servers:        []LBServer{{URL: o.BackendURL}},
 			PassHostHeader: true,
 		}}}
 	}
@@ -93,25 +112,68 @@ func routerName(id string) string {
 	}, id)
 }
 
-// Provider serves the current configuration on Path.
+// Provider serves the current configuration on Path and, when file is set,
+// keeps it in that file.
 type Provider struct {
-	backendURL string
+	opts Options
+	file string
 
-	mu  sync.RWMutex
-	cfg []byte
+	mu      sync.RWMutex
+	cfg     []byte
+	written []byte // content of file after the last successful write
 }
 
-func NewProvider(backendURL string) *Provider {
-	p := &Provider{backendURL: backendURL}
-	p.SetRoutes(nil)
+// NewProvider starts with an empty configuration. file, if not empty, is
+// first written by SetRoutes, so a restarting relay leaves the routers of its
+// last run in place until it has its desired state.
+func NewProvider(o Options, file string) *Provider {
+	p := &Provider{opts: o, file: file}
+	p.cfg, _ = json.Marshal(Generate(nil, o))
 	return p
 }
 
-func (p *Provider) SetRoutes(routes []agentapi.HTTPRoute) {
-	b, _ := json.Marshal(Generate(routes, p.backendURL))
+// SetRoutes replaces the configuration. A failed write of the file is
+// returned and tried again on the next call.
+func (p *Provider) SetRoutes(routes []agentapi.HTTPRoute) error {
+	b, _ := json.Marshal(Generate(routes, p.opts))
 	p.mu.Lock()
+	defer p.mu.Unlock()
 	p.cfg = b
-	p.mu.Unlock()
+	if p.file == "" || bytes.Equal(b, p.written) {
+		return nil
+	}
+	if err := writeFile(p.file, b); err != nil {
+		p.written = nil
+		return fmt.Errorf("writing the traefik config file: %w", err)
+	}
+	p.written = b
+	return nil
+}
+
+// writeFile replaces path atomically, so Traefik never reads half a file. The
+// temporary file is hidden and has no .yml suffix, which Traefik's file
+// provider skips.
+func writeFile(path string, b []byte) error {
+	dir, name := filepath.Split(path)
+	f, err := os.CreateTemp(dir, "."+name+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	_, err = f.Write(b)
+	if err == nil {
+		err = f.Chmod(0o644)
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp, path)
+	}
+	if err != nil {
+		os.Remove(tmp)
+	}
+	return err
 }
 
 func (p *Provider) ServeHTTP(w http.ResponseWriter, r *http.Request) {

@@ -41,4 +41,7 @@ type Info struct {
 	// defaults for the create-server form
 	DefaultEngineVersion string `json:"default_engine_version"`
 	DefaultUIVersion     string `json:"default_ui_version"`
+
+	// only admins may create servers
+	ServerCreateAdminOnly bool `json:"server_create_admin_only"`
 }

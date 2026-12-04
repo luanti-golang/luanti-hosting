@@ -151,5 +151,7 @@ func (a *Api) GetInfo(w http.ResponseWriter, _ *http.Request) {
 
 		DefaultEngineVersion: a.cfg.DefaultEngineVersion,
 		DefaultUIVersion:     a.cfg.DefaultUIVersion,
+
+		ServerCreateAdminOnly: a.cfg.ServerCreateAdminOnly,
 	})
 }

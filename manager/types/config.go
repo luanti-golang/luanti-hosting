@@ -33,6 +33,9 @@ type Config struct {
 	AdminUsers   []string
 	TrustProxy   bool // trust X-Forwarded-For (manager behind a reverse proxy)
 
+	// only admins may create servers (SERVER_CREATE_ADMIN_ONLY=true)
+	ServerCreateAdminOnly bool
+
 	GithubOAuth  *OAuthConfig
 	DiscordOAuth *OAuthConfig
 	CDBOAuth     *OAuthConfig
@@ -60,6 +63,8 @@ func NewConfig() *Config {
 		Webdev:       os.Getenv("WEBDEV") == "true",
 		AdminUsers:   splitList(os.Getenv("ADMIN_USERS")),
 		TrustProxy:   os.Getenv("TRUST_PROXY") == "true",
+
+		ServerCreateAdminOnly: os.Getenv("SERVER_CREATE_ADMIN_ONLY") == "true",
 
 		GithubOAuth:  &OAuthConfig{ClientID: os.Getenv("GITHUB_CLIENTID"), Secret: os.Getenv("GITHUB_SECRET")},
 		DiscordOAuth: &OAuthConfig{ClientID: os.Getenv("DISCORD_CLIENTID"), Secret: os.Getenv("DISCORD_SECRET")},

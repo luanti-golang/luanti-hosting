@@ -62,6 +62,18 @@ func (e *serverEnv) revision(t *testing.T, nodeID string) int64 {
 	return n.DesiredRevision
 }
 
+func TestCreateServerAdminOnly(t *testing.T) {
+	e := setupServerCore(t)
+	n := e.onlineNode(t, "n1", 5, 30000, 30010)
+	e.cfg.ServerCreateAdminOnly = true
+
+	_, err := e.c.CreateServer(e.user.ID, e.user.Name, &core.ServerCreate{Name: "a", DNSName: "a", NodeID: n.ID})
+	assert.ErrorIs(t, err, core.ErrForbidden)
+
+	_, err = e.c.CreateServer(e.admin.ID, e.admin.Name, &core.ServerCreate{Name: "b", DNSName: "b", NodeID: n.ID})
+	assert.NoError(t, err)
+}
+
 func TestCreateServerValidation(t *testing.T) {
 	e := setupServerCore(t)
 	e.onlineNode(t, "n1", 5, 30000, 30009)

@@ -21,6 +21,7 @@ const (
 
 var (
 	ErrNotFound          = errors.New("not found")
+	ErrForbidden         = errors.New("forbidden")
 	ErrNodeDisabled      = errors.New("node is disabled")
 	ErrAgentUnauthorized = errors.New("invalid agent credentials")
 	ErrNodeHasServers    = errors.New("node still has servers")

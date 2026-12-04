@@ -64,6 +64,16 @@ func validateVersions(engine, ui string) error {
 // CreateServer places a new server on a node, allocates its port and bumps the
 // node's revision, all in one transaction per candidate node.
 func (c *Core) CreateServer(userID, userName string, req *ServerCreate) (*types.Server, error) {
+	if c.cfg.ServerCreateAdminOnly {
+		// the role is read from the database, like RequireRole does
+		u, err := c.repos.UserRepo.GetByID(userID)
+		if err != nil {
+			return nil, err
+		}
+		if u == nil || u.Role != types.UserRoleAdmin {
+			return nil, fmt.Errorf("%w: only admins may create servers", ErrForbidden)
+		}
+	}
 	req.Name = strings.TrimSpace(req.Name)
 	req.DNSName = strings.ToLower(strings.TrimSpace(req.DNSName))
 	if req.EngineVersion == "" {

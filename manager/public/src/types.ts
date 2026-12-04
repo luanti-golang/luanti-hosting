@@ -48,6 +48,7 @@ export interface Info {
 	cdb_login: boolean;
 	default_engine_version: string;
 	default_ui_version: string;
+	server_create_admin_only: boolean;
 }
 
 export interface ErrorResponse {

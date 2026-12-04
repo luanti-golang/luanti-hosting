@@ -32,6 +32,14 @@ func (c *Client) Register(ctx context.Context, req *agentapi.RelayRegisterReques
 	return resp, c.Call(ctx, http.MethodPost, "/register", false, req, resp)
 }
 
+// Whoami returns the address the manager sees this relay at when it connects
+// over network, "tcp4" or "tcp6".
+func (c *Client) Whoami(ctx context.Context, network string) (string, error) {
+	resp := &agentapi.RelayWhoamiResponse{}
+	err := c.ForNetwork(network).Call(ctx, http.MethodGet, "/whoami", false, nil, resp)
+	return resp.IP, err
+}
+
 func (c *Client) Heartbeat(ctx context.Context, req *agentapi.RelayHeartbeatRequest) (*agentapi.RelayHeartbeatResponse, error) {
 	resp := &agentapi.RelayHeartbeatResponse{}
 	return resp, c.Call(ctx, http.MethodPost, "/heartbeat", true, req, resp)

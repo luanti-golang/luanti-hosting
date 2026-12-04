@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -61,6 +62,21 @@ func NewBase(baseURL, basePath, protocolHeader string, protocolVersion int) *Bas
 // SetAuthorization sets the Authorization value sent on authenticated calls.
 func (c *Base) SetAuthorization(v string) {
 	c.auth = v
+}
+
+// ForNetwork returns a copy of the client that connects only over network,
+// "tcp4" or "tcp6", and never through a proxy: the manager then sees the
+// address this host has in that family. It shares the credentials.
+func (c *Base) ForNetwork(network string) *Base {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.Proxy = nil
+	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	tr.DialContext = func(ctx context.Context, _, addr string) (net.Conn, error) {
+		return dialer.DialContext(ctx, network, addr)
+	}
+	cp := *c
+	cp.http = &http.Client{Timeout: 15 * time.Second, Transport: tr}
+	return &cp
 }
 
 // Client is the agent's client.

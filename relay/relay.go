@@ -53,6 +53,11 @@ type Relay struct {
 
 	healthWritten bool // owned by the heartbeat loop
 
+	// the addresses reported to the manager and when they were last
+	// discovered; owned by registration, then by the heartbeat loop
+	ipv4, ipv6   string
+	discoveredAt time.Time
+
 	// owned by the reconcile loop
 	desired     *agentapi.RelayDesiredState
 	tunnelPort  int // the port last asked of the tunnel server
@@ -71,6 +76,8 @@ func New(cfg *Config, version string) *Relay {
 		api:     client.New(cfg.ManagerURL),
 		trigger: make(chan struct{}, 1),
 		traefik: traefik.NewProvider(cfg.Traefik, cfg.TraefikFile),
+		ipv4:    cfg.PublicIPv4,
+		ipv6:    cfg.PublicIPv6,
 	}
 	return r
 }
@@ -147,12 +154,13 @@ func (r *Relay) ensureRegistered(ctx context.Context) (*Credentials, error) {
 }
 
 func (r *Relay) register(ctx context.Context) (*Credentials, error) {
+	r.maybeDiscoverIPs(ctx)
 	resp, err := r.api.Register(ctx, &agentapi.RelayRegisterRequest{
 		RelayID:               r.cfg.RelayID,
 		RegistrationToken:     r.cfg.RelayToken,
 		RelayVersion:          r.version,
-		PublicIPv4:            r.cfg.PublicIPv4,
-		PublicIPv6:            r.cfg.PublicIPv6,
+		PublicIPv4:            r.ipv4,
+		PublicIPv6:            r.ipv6,
 		TunnelCertFingerprint: r.fingerprint,
 	})
 	if err != nil {
@@ -191,10 +199,11 @@ func (r *Relay) heartbeatLoop(ctx context.Context) {
 }
 
 func (r *Relay) heartbeat(ctx context.Context) error {
+	r.maybeDiscoverIPs(ctx)
 	req := &agentapi.RelayHeartbeatRequest{
 		RelayVersion:          r.version,
-		PublicIPv4:            r.cfg.PublicIPv4,
-		PublicIPv6:            r.cfg.PublicIPv6,
+		PublicIPv4:            r.ipv4,
+		PublicIPv6:            r.ipv6,
 		TunnelCertFingerprint: r.fingerprint,
 	}
 	if st := updater.ReadStatus(r.cfg.DataDir); st != nil {

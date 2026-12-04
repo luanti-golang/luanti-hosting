@@ -210,3 +210,34 @@ func TestRelayLifecycleOverHTTP(t *testing.T) {
 	assert.NotContains(t, rotated.Compose, "traefik:v3")
 	assert.Contains(t, rotated.Compose, `TRAEFIK_BACKEND_URL: "http://host.docker.internal:7480"`)
 }
+
+func TestRelayWhoami(t *testing.T) {
+	repos := testutil.SetupRepos(t)
+	cfg := testConfig()
+	srv := httptest.NewServer(web.NewApi(repos, cfg, "test").Router(nil))
+	defer srv.Close()
+
+	who := &agentapi.RelayWhoamiResponse{}
+	require.Equal(t, 200, relayCall(t, srv, "GET", "/whoami", "", agentapi.RelayProtocolVersion, nil, who), "no credentials needed")
+	assert.Equal(t, "127.0.0.1", who.IP)
+	assert.Equal(t, 426, relayCall(t, srv, "GET", "/whoami", "", 99, nil, nil))
+
+	whoamiVia := func(srv *httptest.Server) string {
+		req, _ := http.NewRequest("GET", srv.URL+agentapi.RelayBasePath+"/whoami", nil)
+		req.Header.Set(agentapi.RelayProtocolHeader, strconv.Itoa(agentapi.RelayProtocolVersion))
+		req.Header.Set("X-Forwarded-For", "203.0.113.9")
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		who := &agentapi.RelayWhoamiResponse{}
+		require.NoError(t, json.NewDecoder(resp.Body).Decode(who))
+		return who.IP
+	}
+	assert.Equal(t, "127.0.0.1", whoamiVia(srv), "X-Forwarded-For counts only with TRUST_PROXY")
+
+	cfg = testConfig()
+	cfg.TrustProxy = true
+	proxied := httptest.NewServer(web.NewApi(repos, cfg, "test").Router(nil))
+	defer proxied.Close()
+	assert.Equal(t, "203.0.113.9", whoamiVia(proxied))
+}

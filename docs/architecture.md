@@ -347,10 +347,18 @@ pick one; an agent that offers none speaks 1. That is why relays are updated bef
 
 | method | endpoint | body | response |
 |---|---|---|---|
+| GET | `/api/relay/v1/whoami` (no credentials) | — | `{ip}` |
 | POST | `/api/relay/v1/register` | `{relay_id, registration_token, relay_version, public_ipv4, public_ipv6, tunnel_cert_fingerprint}` | `{relay_secret}` |
 | POST | `/api/relay/v1/heartbeat` | `{relay_version, relay_image?, update?, public_ipv4, public_ipv6, tunnel_cert_fingerprint}` | `{desired_revision}` |
 | GET | `/api/relay/v1/desired-state` | — | `{revision, tunnel_port, nodes:[{node_id, cert_fingerprint}], udp_routes:[{server_id, public_port, node_id}], http_routes:[{server_id, fqdn, node_id}]}` |
 | POST | `/api/relay/v1/status` | `{revision_applied, nodes:[{node_id, connected, since, rx_bytes, tx_bytes}], routes:[{server_id, state, message}]}` | — |
+
+**Public addresses:** `PUBLIC_IPV4`/`PUBLIC_IPV6` win when set. For a family left unset the relay
+asks `/whoami` over that family only (forced `tcp4`/`tcp6`, no proxy), so a dual-stack relay learns
+both addresses; it repeats this every 5 minutes, before registering and with the heartbeat, and
+reports the result. `IP_DISCOVERY=false` turns this off. The manager answers with the address it
+would record (`X-Forwarded-For` only with `TRUST_PROXY=true`); a relay that reports nothing, such as
+one talking to an older manager, gets the heartbeat's source address recorded instead.
 
 **Moving a node to another relay:** the manager allocates new ports on the new relay, bumps the
 node's and both relays' revisions and points the servers' DNS at the new relay. The new relay opens
@@ -368,7 +376,7 @@ going OFFLINE changes no desired state: its servers show "relay offline" and not
 |---|---|
 | manager | `BASEURL`, `JWT_KEY`, `COOKIE_SECURE`, `WEBDEV`, `ADMIN_USERS`, `TRUST_PROXY`, `SERVER_CREATE_ADMIN_ONLY`, `DEFAULT_ENGINE_VERSION`, `DEFAULT_UI_VERSION`, `GITHUB_CLIENTID/SECRET`, `DISCORD_CLIENTID/SECRET`, `CDB_CLIENTID/SECRET`, `DNS_PROVIDER` (hetzner\|none), `HETZNER_DNS_TOKEN`, `HETZNER_ZONE_NAME`, `SERVER_DOMAIN_SUFFIX`, `AGENT_IMAGE`, `RELAY_IMAGE`, `ACME_EMAIL`, `PG*`, `LOGLEVEL` |
 | agent | `MANAGER_URL`, `AGENT_ID`, `AGENT_TOKEN`, `DATA_DIR`, `AGENT_CONTAINER`, `POLL_INTERVAL`, `ENGINE_IMAGE`, `UI_IMAGE`, `MTUI_FEATURES`, `PROVISION_GAME`, `SELF_UPDATE`, proxy vars, `LOGLEVEL` |
-| relay | `MANAGER_URL`, `RELAY_ID`, `RELAY_TOKEN`, `DATA_DIR`, `PUBLIC_IPV4/6`, `TUNNEL_PORT`, `HTTP_LISTEN`, `TRAEFIK_LISTEN`, `TRAEFIK_FILE`, `TRAEFIK_ENTRYPOINT`, `TRAEFIK_CERTRESOLVER`, `TRAEFIK_BACKEND_URL`, `POLL_INTERVAL`, `LOGLEVEL` |
+| relay | `MANAGER_URL`, `RELAY_ID`, `RELAY_TOKEN`, `DATA_DIR`, `PUBLIC_IPV4/6`, `IP_DISCOVERY`, `TUNNEL_PORT`, `HTTP_LISTEN`, `TRAEFIK_LISTEN`, `TRAEFIK_FILE`, `TRAEFIK_ENTRYPOINT`, `TRAEFIK_CERTRESOLVER`, `TRAEFIK_BACKEND_URL`, `POLL_INTERVAL`, `LOGLEVEL` |
 | relay updater | `DATA_DIR`, `RELAY_CONTAINER`, `UPDATER_CONTAINER` (default: its hostname), `LOGLEVEL` |
 
 Traefik is configured by flags in the generated compose file.

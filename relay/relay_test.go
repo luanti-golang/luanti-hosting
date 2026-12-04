@@ -28,6 +28,10 @@ type fakeManager struct {
 	reports    []agentapi.RelayStatusReport
 	desired    agentapi.RelayDesiredState
 	rejectAuth bool
+	// whoami answers /whoami: "" as a manager without it, "remote" with the
+	// request's address, anything else verbatim
+	whoami   string
+	whoamiBy []string // the addresses /whoami was asked from
 }
 
 func (m *fakeManager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -37,7 +41,17 @@ func (m *fakeManager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUpgradeRequired)
 		return
 	}
-	if r.URL.Path != agentapi.RelayBasePath+"/register" &&
+	if r.URL.Path == agentapi.RelayBasePath+"/whoami" && m.whoami != "" {
+		host, _, _ := net.SplitHostPort(r.RemoteAddr)
+		m.whoamiBy = append(m.whoamiBy, host)
+		ip := m.whoami
+		if ip == "remote" {
+			ip = host
+		}
+		_ = json.NewEncoder(w).Encode(&agentapi.RelayWhoamiResponse{IP: ip})
+		return
+	}
+	if r.URL.Path != agentapi.RelayBasePath+"/register" && r.URL.Path != agentapi.RelayBasePath+"/whoami" &&
 		(m.rejectAuth || r.Header.Get("Authorization") != agentapi.RelayAuthorizationHeader("relay-1", "s3cret")) {
 		w.WriteHeader(http.StatusUnauthorized)
 		return
@@ -209,6 +223,77 @@ func TestRelay(t *testing.T) {
 	m.mu.Unlock()
 }
 
+// runUntilHeartbeat runs a relay against m until its first heartbeat and
+// returns the registration and that heartbeat.
+func runUntilHeartbeat(t *testing.T, m *fakeManager, cfg *relay.Config) (agentapi.RelayRegisterRequest, agentapi.RelayHeartbeatRequest) {
+	mgr := httptest.NewServer(m)
+	defer mgr.Close()
+	cfg.ManagerURL, cfg.RelayID, cfg.RelayToken = mgr.URL, "relay-1", "reg-token"
+	cfg.DataDir = t.TempDir()
+	cfg.TunnelPort = freeTCP(t)
+	cfg.HTTPListen = "127.0.0.1:" + strconv.Itoa(freeTCP(t))
+	cfg.TraefikListen = "127.0.0.1:" + strconv.Itoa(freeTCP(t))
+	cfg.PollInterval, cfg.HeartbeatInterval = 20*time.Millisecond, 20*time.Millisecond
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error)
+	go func() { done <- relay.New(cfg, "1").Run(ctx) }()
+	require.Eventually(t, func() bool {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return len(m.heartbeats) > 0
+	}, 5*time.Second, 10*time.Millisecond)
+	cancel()
+	require.NoError(t, <-done)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	require.Len(t, m.registered, 1)
+	return m.registered[0], m.heartbeats[0]
+}
+
+func TestRelayDiscoversAddresses(t *testing.T) {
+	t.Run("both families", func(t *testing.T) {
+		m := &fakeManager{whoami: "remote"}
+		reg, hb := runUntilHeartbeat(t, m, &relay.Config{IPDiscovery: true, IPDiscoveryInterval: time.Hour})
+		// the test manager listens on 127.0.0.1 only: IPv6 finds nothing
+		assert.Equal(t, "127.0.0.1", reg.PublicIPv4)
+		assert.Empty(t, reg.PublicIPv6)
+		assert.Equal(t, "127.0.0.1", hb.PublicIPv4)
+		m.mu.Lock()
+		assert.Equal(t, []string{"127.0.0.1"}, m.whoamiBy, "asked once, until the interval passes")
+		m.mu.Unlock()
+	})
+	t.Run("a configured address wins", func(t *testing.T) {
+		m := &fakeManager{whoami: "remote"}
+		reg, _ := runUntilHeartbeat(t, m, &relay.Config{IPDiscovery: true, PublicIPv4: "198.51.100.1"})
+		assert.Equal(t, "198.51.100.1", reg.PublicIPv4)
+		assert.Empty(t, reg.PublicIPv6)
+	})
+	t.Run("both configured: no discovery", func(t *testing.T) {
+		m := &fakeManager{whoami: "remote"}
+		reg, _ := runUntilHeartbeat(t, m, &relay.Config{IPDiscovery: true, PublicIPv4: "198.51.100.1", PublicIPv6: "2001:db8::1"})
+		assert.Equal(t, "2001:db8::1", reg.PublicIPv6)
+		assert.Empty(t, m.whoamiBy)
+	})
+	t.Run("disabled", func(t *testing.T) {
+		m := &fakeManager{whoami: "remote"}
+		reg, _ := runUntilHeartbeat(t, m, &relay.Config{})
+		assert.Empty(t, reg.PublicIPv4)
+		assert.Empty(t, m.whoamiBy)
+	})
+	t.Run("manager without the endpoint", func(t *testing.T) {
+		reg, hb := runUntilHeartbeat(t, &fakeManager{}, &relay.Config{IPDiscovery: true})
+		assert.Empty(t, reg.PublicIPv4)
+		assert.Empty(t, hb.PublicIPv4)
+	})
+	t.Run("an answer of the wrong family is ignored", func(t *testing.T) {
+		m := &fakeManager{whoami: "2001:db8::1"}
+		reg, _ := runUntilHeartbeat(t, m, &relay.Config{IPDiscovery: true})
+		assert.Empty(t, reg.PublicIPv4)
+		assert.Empty(t, reg.PublicIPv6)
+	})
+}
+
 func TestRelayNeedsToken(t *testing.T) {
 	cfg := &relay.Config{ManagerURL: "http://127.0.0.1:1", RelayID: "r", DataDir: t.TempDir()}
 	err := relay.New(cfg, "1").Run(t.Context())
@@ -229,6 +314,8 @@ func TestConfigFromEnv(t *testing.T) {
 		EntryPoint: "websecure", CertResolver: "le", BackendURL: "http://" + relay.DefaultHTTPListen,
 	}, cfg.Traefik)
 	assert.Empty(t, cfg.TraefikFile)
+	assert.True(t, cfg.IPDiscovery)
+	assert.Equal(t, relay.DefaultIPDiscoveryInterval, cfg.IPDiscoveryInterval)
 
 	// an existing Traefik, reached over the docker bridge, with a wildcard certificate
 	t.Setenv("HTTP_LISTEN", "172.17.0.1:7480")
@@ -256,6 +343,15 @@ func TestConfigFromEnv(t *testing.T) {
 		t.Setenv(k, "")
 	}
 	os.Unsetenv("TRAEFIK_CERTRESOLVER")
+
+	t.Setenv("IP_DISCOVERY", "false")
+	cfg, err = relay.ConfigFromEnv()
+	require.NoError(t, err)
+	assert.False(t, cfg.IPDiscovery)
+	t.Setenv("IP_DISCOVERY", "maybe")
+	_, err = relay.ConfigFromEnv()
+	assert.ErrorContains(t, err, "IP_DISCOVERY")
+	t.Setenv("IP_DISCOVERY", "")
 
 	t.Setenv("TUNNEL_PORT", "nope")
 	t.Setenv("RELAY_ID", "")

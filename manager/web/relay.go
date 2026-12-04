@@ -155,6 +155,7 @@ func (a *Api) relayRoutes(r *mux.Router) {
 	rr := r.PathPrefix(agentapi.RelayBasePath).Subrouter()
 	rr.Use(requireProtocol(agentapi.RelayProtocolHeader, agentapi.MinRelayProtocolVersion, agentapi.RelayProtocolVersion))
 	rr.HandleFunc("/register", a.RelayRegister).Methods(http.MethodPost)
+	rr.HandleFunc("/whoami", a.RelayWhoami).Methods(http.MethodGet)
 
 	authed := rr.NewRoute().Subrouter()
 	authed.Use(a.requireRelay)
@@ -217,6 +218,12 @@ func (a *Api) RelayRegister(w http.ResponseWriter, r *http.Request) {
 	if !a.sendRelayError(w, err) {
 		SendJSON(w, &agentapi.RelayRegisterResponse{RelaySecret: secret})
 	}
+}
+
+// RelayWhoami tells the caller the address its request came from, as the
+// manager would record it, so a relay can discover its public addresses.
+func (a *Api) RelayWhoami(w http.ResponseWriter, r *http.Request) {
+	SendJSON(w, &agentapi.RelayWhoamiResponse{IP: a.remoteIP(r)})
 }
 
 func (a *Api) RelayHeartbeat(w http.ResponseWriter, r *http.Request) {

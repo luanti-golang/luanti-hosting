@@ -31,6 +31,15 @@ type RelayRegisterResponse struct {
 	RelaySecret string `json:"relay_secret"`
 }
 
+// GET {RelayBasePath}/whoami, unauthenticated
+
+// RelayWhoamiResponse is the address the manager sees a request come from.
+// A relay asks once over IPv4 and once over IPv6 to learn its public
+// addresses when PUBLIC_IPV4/PUBLIC_IPV6 are not set.
+type RelayWhoamiResponse struct {
+	IP string `json:"ip"`
+}
+
 // POST {RelayBasePath}/heartbeat
 
 type RelayHeartbeatRequest struct {

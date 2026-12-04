@@ -220,12 +220,7 @@ func TestRelayRegistrationAndHeartbeat(t *testing.T) {
 	ds, err = e.c.DesiredState(n.ID)
 	require.NoError(t, err)
 	assert.Greater(t, ds.Revision, nodeRev)
-	assert.Equal(t, &agentapi.DesiredRelay{Endpoint: "relay-1.relay.luanti.example:7400", CertFingerprint: fpRelay}, ds.Relay)
-	e.cfg.ServerDomainSuffix = ""
-	ds, err = e.c.DesiredState(n.ID)
-	require.NoError(t, err)
-	assert.Equal(t, "198.51.100.7:7400", ds.Relay.Endpoint, "the address without a domain")
-	e.cfg.ServerDomainSuffix = ".luanti.example"
+	assert.Equal(t, &agentapi.DesiredRelay{Endpoint: "198.51.100.7:7400", CertFingerprint: fpRelay}, ds.Relay, "the address over the DNS name")
 
 	// authentication: separate credentials, never the node's
 	_, err = e.c.AuthenticateRelay(r.ID, "wrong")

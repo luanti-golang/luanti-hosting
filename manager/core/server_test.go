@@ -178,7 +178,7 @@ func TestServerLifecycleWithAgent(t *testing.T) {
 	ds, err := e.c.DesiredState(n.ID)
 	require.NoError(t, err)
 	assert.Equal(t, e.revision(t, n.ID), ds.Revision)
-	assert.Equal(t, &agentapi.DesiredRelay{Endpoint: "relay-n1.relay.luanti.example:7400", CertFingerprint: fpRelay}, ds.Relay)
+	assert.Equal(t, &agentapi.DesiredRelay{Endpoint: "198.51.100.7:7400", CertFingerprint: fpRelay}, ds.Relay)
 	assert.Equal(t, n.RelayID, s.RelayID)
 	require.Len(t, ds.Servers, 1)
 	assert.Equal(t, agentapi.DesiredServer{

@@ -457,15 +457,16 @@ func (c *Core) RelayFQDN(r *types.Relay) string {
 	return r.Name + ".relay" + c.cfg.ServerDomainSuffix
 }
 
-// relayEndpointHost is where agents dial the relay: its DNS name, else its address.
+// relayEndpointHost is where agents dial the relay: its public address
+// (IPv4 first), else its DNS name. The address works before DNS has caught up.
 func (c *Core) relayEndpointHost(r *types.Relay) string {
-	if fqdn := c.RelayFQDN(r); fqdn != "" {
-		return fqdn
-	}
 	if r.PublicIPv4 != "" {
 		return r.PublicIPv4
 	}
-	return r.PublicIPv6
+	if r.PublicIPv6 != "" {
+		return r.PublicIPv6
+	}
+	return c.RelayFQDN(r)
 }
 
 // RegisterRelay exchanges a relay's registration token for a permanent relay

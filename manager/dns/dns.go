@@ -1,5 +1,5 @@
 // Package dns manages the DNS records the manager owns: one A/AAAA set per
-// node and one CNAME per server. Providers only touch records they created,
+// relay and one CNAME per server (pointing at its relay). Providers only touch records they created,
 // so a zone can hold other records too.
 package dns
 

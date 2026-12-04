@@ -1,0 +1,294 @@
+# Architecture
+
+![Architecture overview](architecture.svg)
+
+luanti-hosting runs Luanti servers on docker hosts that admins bring themselves. It consists of
+three programs, built from one Go module into three images:
+
+| component | runs on | role |
+|---|---|---|
+| **manager** (`cmd/manager`, `manager/`) | one host, with PostgreSQL | web UI, user and admin API, source of the desired state for every agent and relay, DNS |
+| **agent** (`cmd/agent`, `agent/`) | every node (an admin's docker host) | runs the servers' containers, opens the tunnel to its relay |
+| **relay** (`cmd/relay`, `relay/`) | a host with a public IP, next to Traefik | the only public entry point: forwards game traffic (UDP) and mtui (HTTPS) through the tunnel to the node |
+
+Shared packages:
+- `agentapi/`: the REST DTOs and protocol versions of the manager ↔ agent and manager ↔ relay APIs.
+  The three binaries share it, so the contract cannot drift.
+- `tunnelproto/`: the wire format of the agent ↔ relay tunnel (stream headers, UDP datagram layout
+  and MAC, self-signed certificates, fingerprint pinning).
+
+## Principles
+
+- **Pull, not push.** Agents and relays open only outbound connections. They register once, then
+  poll the manager for a declarative desired state and report status. The manager holds no SSH keys
+  and never connects to a node. Desired state is idempotent: an agent or relay can restart at any
+  time and converges again. A change bumps a revision, and the heartbeat response carries it, so
+  changes are picked up quickly.
+- **Every node is behind a relay.** Players and browsers never connect to a node. Nodes publish no
+  ports, so they can sit behind NAT, carrier-grade NAT or a closed firewall. The agent dials out to
+  its relay, and all traffic comes back through that tunnel.
+- **Roles.** ADMIN registers and manages nodes and relays and sees all servers and users. USER
+  creates, changes and deletes only their own servers, on one of the admin-provided nodes (or auto).
+  Users cannot own nodes or relays.
+- **The agent owns the engine; mtui is a tool.** The agent creates and runs the Luanti engine
+  container (image, config, restarts). mtui runs next to it as a view and admin tool: it installs the
+  game and mods and talks to the running engine through its companion mod, but never starts, stops or
+  upgrades the engine and has no docker socket.
+
+## Manager
+
+A Go binary with an embedded Vue 3 SPA (`manager/public`, built by Vite) and PostgreSQL.
+
+- **User API** (`/api/...`, cookie JWT): login and registration, CRUD on the user's own servers and
+  their status, and a read-only list of selectable nodes (`GET /api/nodes`: id, name, alias, online,
+  free capacity). Users see no relay details.
+- **Admin API** (`/api/admin/...`, role ADMIN, checked against the database on every request so a
+  demoted admin loses access right away): users, node and relay CRUD, moving a node to another
+  relay, token rotation, install commands, health, all servers.
+- **Agent API** (`/api/agent/v1/...`) and **relay API** (`/api/relay/v1/...`): bearer tokens, see
+  [Protocols](#protocols). Credentials are kept separately, and these routes never accept cookies.
+- **Background loop:** marks nodes and relays OFFLINE after 60 s without a heartbeat, and reconciles
+  DNS every 5 minutes and right after a change. There is no job worker: long work happens on the
+  agent.
+- **DNS** (`manager/dns`): a `Provider` interface (`List`, `Ensure`, `Delete`) with a Hetzner
+  implementation (hcloud-go, Cloud API zones) and a `none` implementation. Each relay gets A/AAAA
+  `{relay}.relay{SERVER_DOMAIN_SUFFIX}`, each server a CNAME `{dns_name}{SERVER_DOMAIN_SUFFIX}` to
+  its relay. Nodes get no records. Records the manager creates carry the label
+  `managed-by=luanti-hosting`, and only those are ever listed or changed, so hand-made records in the
+  zone are safe. Reconciling is a diff of desired against listed records, so it also cleans up after
+  changes made while the manager was down. With `none`, an admin points a wildcard at the relay by
+  hand. Without `SERVER_DOMAIN_SUFFIX` no records are managed, the game address is the relay's IP,
+  and mtui is unreachable (Traefik routes by name and needs one for its certificate).
+
+### Authentication
+
+- JWT claims `{user_id, name, role}`, HS256 with `JWT_KEY`, in an HttpOnly SameSite=Lax cookie (Lax
+  for the OAuth redirect flow). The session refreshes on `GET /api/login`.
+- Local login with bcrypt, registration behind a captcha.
+- GitHub, Discord and ContentDB OAuth via `luanti-golang/oauth`, each enabled only when its env vars
+  are set. The callback `/oauth_callback/{provider}` finds or auto-registers the user, with suffixes
+  on name clashes.
+- `ADMIN_USERS=name1,name2` promotes matching users at login (bootstrapping the first admin).
+
+### Data model
+
+PostgreSQL, uuid `varchar(36)` ids, unix `bigint` timestamps. Migrations are embedded
+(`manager/db/migrations`) and run with golang-migrate.
+
+| table | key columns |
+|---|---|
+| `user` | id, name (unique), hash, type (LOCAL/GITHUB/DISCORD/CDB), external_id, role (USER/ADMIN), mail, created, lastlogin |
+| `node` | id, name, alias, state (CREATED/ONLINE/OFFLINE/DISABLED), token and registration token hashes, registration_expires, ipv4/ipv6 (where the agent's calls come from, informational), agent_version, docker_version, last_seen, max_servers, desired_revision, revision_applied, relay_id (not null), tunnel_cert_fingerprint, tunnel status and traffic |
+| `relay` | id, name, alias, state, token and registration token hashes, public_ipv4, public_ipv6, relay_version, last_seen, tunnel_port, tunnel_cert_fingerprint, port_range_start/end, desired_revision, revision_applied |
+| `server` | id, user_id, node_id, relay_id (not null), name, dns_name (unique), port, engine_version, ui_version, jwt_key, mtui_mod_key, admin, state (CREATED/PROVISIONING/SETUP/RUNNING/ERROR/REMOVING/REMOVED), status_message, purge_data, engine/ui state and image, relay_state, relay_message |
+| `audit_log` | id, user_id, node_id, server_id, type, message, timestamp |
+
+- **Revisions:** every change that affects a node runs in one transaction that also increments
+  `node.desired_revision`; a change that affects a relay (a node created, moved, disabled or removed,
+  a server created or deleted, a new tunnel certificate fingerprint) increments the relay's too.
+- **Ports:** a server's `port` is its public UDP port on the relay, allocated as the lowest free
+  port in the relay's range and enforced by a unique `(relay_id, port)` constraint. Several nodes
+  share one relay, so `server.relay_id` is a copy of the node's relay, set on create and on a move.
+  The engine listens on the same port inside its own container; mtui always listens on 8080.
+- **Placement:** the user picks a node (ONLINE or OFFLINE), or the manager picks the ONLINE node with
+  the fewest servers below `max_servers`. The node's relay must have registered, not be disabled and
+  have a free port. `max_servers = 0` drains a node. Capacity and port are checked under row locks on
+  the node, then the relay.
+- **Removal:** a server goes to REMOVING (ABSENT in the desired state) and keeps its port until the
+  agent reports REMOVED; then the row is deleted. An admin can *forget* a server whose node is gone
+  for good.
+- **Public address:** `{fqdn}:{port}` for the game, `https://{fqdn}/` for mtui, both on the relay,
+  computed in one place (`manager/core`).
+
+## Agent
+
+Runs as a docker container on each node:
+
+```
+docker run -d --name luanti-agent --restart unless-stopped \
+  -v /var/run/docker.sock:/var/run/docker.sock -v /data:/data \
+  -e MANAGER_URL=https://hosting.example -e AGENT_ID=<id> -e AGENT_TOKEN=<reg-token> \
+  ghcr.io/<org>/luanti-hosting-agent:<version>
+```
+
+The manager shows this command when an admin creates a node. The agent uses the docker SDK
+(`github.com/moby/moby/client`), not the compose CLI.
+
+- **Lifecycle:** registers on first start and saves its secret to `/data/agent/credentials.json`
+  (skipping registration when the file exists). Then two loops: a heartbeat every 15 s (versions,
+  free disk, managed containers, tunnel certificate fingerprint, tunnel status) and a reconcile loop
+  that polls the desired state every 10 s, or immediately when the revision changes.
+- **Node bootstrap** (idempotent, part of reconcile): creates the docker network `luanti` (IPv6
+  where possible) and attaches the agent's own container to it (`AGENT_CONTAINER`, default its
+  hostname), so the tunnel reaches every engine and mtui by container name.
+- **Per server** (labels `luanti-hosting.server-id={id}`, `luanti-hosting.managed=true`):
+  - **Files:** `/data/servers/{id}/world/`, owned by uid 30000 (the engine image's user), with a
+    templated `minetest.conf` (server name, admin, `server_address = {fqdn}`, the mtui mod settings)
+    and a `world.mt` (sqlite backends, `gameid = game`), each written only if missing. mtui installs
+    the game into `world/game` and mods into `world/worldmods`; the engine loads `world/game` as the
+    world's embedded game.
+  - **`engine-{shortid}`:** `ghcr.io/luanti-org/luanti:{engine_version}`, runs
+    `--world /world --config /world/minetest.conf --port {port} --logfile /world/debug.txt`, mounts
+    only the world dir, restart policy `unless-stopped`, publishes nothing. It is created only once
+    `world/game/game.conf` exists; until then the server is `SETUP` ("install a game in mtui"), so a
+    fresh server does not crash-loop.
+  - **`mtui-{shortid}`:** `ghcr.io/luanti-golang/mtui:{ui_version}`, runs as `30000:30000` so files
+    it writes stay writable for the engine, mounts the world dir, no docker socket, publishes nothing,
+    `COOKIE_SECURE=true`. It installs its companion mod (`INSTALL_MTUI_MOD=true`) and the game from
+    `PROVISION_GAME` (default minetest_game) on first start. The mod reaches mtui at
+    `http://mtui-{shortid}:8080`; the agent writes that URL, the shared key (`mtui_mod_key`) and
+    `secure.http_mods` into `minetest.conf`.
+  - **Upgrades:** each container carries a hash of its spec (label `luanti-hosting.spec`). A changed
+    spec pulls the new image first and then recreates the container, so an image that cannot be
+    pulled leaves the old one running. The world stays on disk. A container stopped by hand is
+    started again.
+  - **Restarting from mtui:** mtui asks the engine to shut down through the mod and docker's restart
+    policy brings it back.
+- **Removal:** stops and removes the server's containers. With `purge_data` the world dir is
+  deleted, otherwise moved to `/data/trash/{id}-{ts}`.
+- **Status:** `SETUP`, `RUNNING`, `STARTING`, `ERROR(msg)` or `REMOVED`, derived from the engine
+  container (state, exit code, restart count). mtui's state is reported separately, so a broken mtui
+  does not mark the game server as down.
+- **Proxies:** `http_proxy`/`https_proxy`/`no_proxy` (both cases) are passed on to the engine and
+  mtui; the engine gets `mtui-{shortid}` appended to `no_proxy`.
+
+## Relay
+
+A Go program deployed as a docker compose stack with Traefik, both with `network_mode: host`
+(publishing a thousand UDP ports through docker's port mapping is slow and fragile). The manager
+generates the compose file when an admin creates a relay; it contains the relay's credentials and
+Traefik's static config (entrypoints, HTTP→HTTPS redirect, ACME HTTP challenge, HTTP provider).
+
+**Public ports:** `UDP {port_range}` (game traffic), `TCP+UDP 7400` (tunnel), `TCP 80/443`
+(Traefik). Internal only: the HTTP proxy on `127.0.0.1:7480` and the Traefik provider on
+`127.0.0.1:7481`.
+
+- **Lifecycle:** like the agent: register, save the secret to `/data/relay/credentials.json`, then
+  heartbeat and reconcile loops. If the manager is unreachable it keeps working on the last state it
+  received.
+- **UDP forwarding:** one listener per server port. Per player address (`ip:port`) the relay keeps a
+  session with an id; datagrams go to the agent as `{server, session, payload}` and replies go back
+  from the same public port. Sessions expire after 120 s without traffic.
+- **HTTP forwarding:** Traefik terminates TLS for `https://{fqdn}/` and passes plain HTTP to the
+  relay, a `httputil.ReverseProxy` whose transport opens a yamux stream to the right agent instead of
+  a TCP connection. It keeps `X-Forwarded-*` headers and supports WebSocket upgrades. An unknown
+  `Host` or a disconnected node returns 502.
+- **Instructing Traefik:** the relay serves Traefik's dynamic config (polled every 5 s): one router
+  per server, rule `Host({fqdn})`, entrypoint `websecure`, the ACME resolver, the relay's HTTP
+  listener as service. Traefik obtains and renews the certificates.
+- **Status:** per node whether the tunnel is connected, since when, and bytes transferred; per route
+  OK or `ERROR(msg)` (e.g. a port already taken on the host).
+
+## Tunnel
+
+The agent dials the relay's tunnel port and keeps the connection open, reconnecting with backoff.
+
+- **Authentication:** TLS 1.3 with mutual authentication and self-signed certificates (ECDSA P-256)
+  pinned through the manager, so no public CA is involved. Each side generates its certificate on
+  first start (`/data/agent/tunnel.key`, `/data/relay/tunnel.key`) and reports its SHA-256
+  fingerprint to the manager. The agent gets the relay's fingerprint in its desired state; the relay
+  gets the fingerprints of its assigned nodes and accepts a client only if its certificate matches
+  one of them, which also identifies the node. If a key is regenerated, the new fingerprint reaches
+  the other side through the manager within a poll interval.
+- **HTTP:** after the TLS handshake the relay writes a hello (magic `LHT`, version, a random 8-byte
+  connection id, a random 32-byte UDP key), then yamux starts with the relay opening streams. Each
+  stream starts with a header naming the server (`version kind len server_id`); the agent answers
+  with one result byte (OK, unknown server, dial failed) and pipes the stream to
+  `mtui-{shortid}:8080`.
+- **UDP:** game datagrams use a separate UDP channel on the same port, so a lost packet never holds
+  up the ones behind it. Layout: `type(1) conn_id(8) seq(8) [session(4) len(1) server_id payload]
+  mac(16)`, with a truncated HMAC-SHA256 keyed with the connection's key. The type carries the
+  direction, so datagrams cannot be reflected. The agent keeps the NAT mapping open with a keepalive
+  every 15 s; a new MAC-valid source address replaces the old one only with a higher `seq`, so a
+  replayed datagram cannot redirect traffic. The agent keeps one local socket per session and sends
+  the payload to `engine-{shortid}:{port}`. Datagrams are authenticated but not encrypted, like the
+  Luanti protocol itself.
+
+## Protocols
+
+All calls are REST/HTTPS with JSON; DTOs live in `agentapi/`.
+
+**Registration** (agent and relay alike): an admin creates the node (behind a relay) or relay; the
+manager generates its id and a one-time registration token valid for 24 h, storing only the hash.
+The agent or relay calls `register` with id and token and gets a random 32-byte secret, whose hash is
+stored. From then on every call carries `Authorization: Bearer <id>:<secret>`. Rotating the token
+invalidates the secret and yields a new install command. A relay secret is never accepted on agent
+routes or the other way round.
+
+**Agent** (`agentapi.ProtocolVersion`, sent as a header; incompatible agents get 426 and the UI marks
+the node outdated):
+
+| method | endpoint | body | response |
+|---|---|---|---|
+| POST | `/api/agent/v1/register` | `{agent_id, registration_token, agent_version, docker_version}` | `{agent_secret}` |
+| POST | `/api/agent/v1/heartbeat` | `{agent_version, disk_free, containers[], tunnel_cert_fingerprint, tunnel?}` | `{desired_revision}` |
+| GET | `/api/agent/v1/desired-state` | — | `{revision, relay?:{endpoint, cert_fingerprint}, servers:[{id, fqdn, port, engine_version, ui_version, jwt_key, mtui_mod_key, admin, state: PRESENT\|ABSENT, purge_data}]}` |
+| POST | `/api/agent/v1/status` | `{revision_applied, servers:[{id, state, message, engine, ui}]}` | — |
+
+`relay` is missing only until the relay has registered.
+
+**Relay** (`agentapi.RelayProtocolVersion`):
+
+| method | endpoint | body | response |
+|---|---|---|---|
+| POST | `/api/relay/v1/register` | `{relay_id, registration_token, relay_version, public_ipv4, public_ipv6, tunnel_cert_fingerprint}` | `{relay_secret}` |
+| POST | `/api/relay/v1/heartbeat` | `{relay_version, public_ipv4, public_ipv6, tunnel_cert_fingerprint}` | `{desired_revision}` |
+| GET | `/api/relay/v1/desired-state` | — | `{revision, tunnel_port, nodes:[{node_id, cert_fingerprint}], udp_routes:[{server_id, public_port, node_id}], http_routes:[{server_id, fqdn, node_id}]}` |
+| POST | `/api/relay/v1/status` | `{revision_applied, nodes:[{node_id, connected, since, rx_bytes, tx_bytes}], routes:[{server_id, state, message}]}` | — |
+
+**Moving a node to another relay:** the manager allocates new ports on the new relay, bumps the
+node's and both relays' revisions and points the servers' DNS at the new relay. The new relay opens
+listeners and Traefik routers, the old one drops them, and the agent dials the new relay and
+recreates each engine on its new port. Players' saved addresses change. There is no direct access to
+move back to.
+
+**Ordering:** the agent reports its certificate in its first heartbeat, and the relay rejects it
+until its desired state has caught up; both sides converge within one or two poll intervals. A relay
+going OFFLINE changes no desired state: its servers show "relay offline" and nothing fails over.
+
+## Configuration
+
+| component | env vars |
+|---|---|
+| manager | `BASEURL`, `JWT_KEY`, `COOKIE_SECURE`, `WEBDEV`, `ADMIN_USERS`, `TRUST_PROXY`, `DEFAULT_ENGINE_VERSION`, `DEFAULT_UI_VERSION`, `GITHUB_CLIENTID/SECRET`, `DISCORD_CLIENTID/SECRET`, `CDB_CLIENTID/SECRET`, `DNS_PROVIDER` (hetzner\|none), `HETZNER_DNS_TOKEN`, `HETZNER_ZONE_NAME`, `SERVER_DOMAIN_SUFFIX`, `AGENT_IMAGE`, `RELAY_IMAGE`, `ACME_EMAIL`, `PG*`, `LOGLEVEL` |
+| agent | `MANAGER_URL`, `AGENT_ID`, `AGENT_TOKEN`, `DATA_DIR`, `AGENT_CONTAINER`, `POLL_INTERVAL`, `ENGINE_IMAGE`, `UI_IMAGE`, `MTUI_FEATURES`, `PROVISION_GAME`, proxy vars, `LOGLEVEL` |
+| relay | `MANAGER_URL`, `RELAY_ID`, `RELAY_TOKEN`, `DATA_DIR`, `PUBLIC_IPV4/6`, `TUNNEL_PORT`, `HTTP_LISTEN`, `TRAEFIK_LISTEN`, `POLL_INTERVAL`, `LOGLEVEL` |
+
+Traefik is configured by flags in the generated compose file.
+
+## Trade-offs
+
+- **The relay is a single point of failure** for the servers behind it; there is no failover.
+- **Player IPs are lost:** the engine sees every player coming from the agent, so Luanti IP bans and
+  per-IP limits do not work. mtui still gets the real IP from `X-Forwarded-For`.
+- **TLS ends twice:** Traefik decrypts mtui traffic and the relay re-encrypts it into the tunnel, so
+  the relay host sees mtui traffic in clear text and must be trusted like the manager.
+- **All traffic takes the detour through the relay**, which costs latency, and the relay's CPU and
+  bandwidth limit how many players it can carry. Even a single-host setup needs a relay (it can run on
+  the node itself, see `docker-compose.yml`).
+- **No mtui without a domain suffix.**
+
+## Testing
+
+- `docker compose run --rm integration-test`: unit and DB tests against postgres (DB tests skip
+  unless `PGHOST` is set). They cover repos, port allocation, tokens, desired-state assembly, the
+  reconcile planner with a fake docker client, Traefik config, `tunnelproto` framing and MACs, and
+  API contracts (the real manager router against the real agent and relay clients).
+- In-process tunnel tests: a real relay and agent tunnel client against UDP echo and HTTP servers,
+  including WebSockets, reconnects, rejected certificates, forged datagrams and key rotation.
+- `go test -tags e2e ./agent/reconcile/`: the reconciler against the real docker daemon and images
+  (see `e2e_test.go` for how to run it).
+- `scripts/e2e-relay.sh up|down`: end to end in its own compose project: relay, Traefik, a node and a
+  server; checks a Luanti client handshake through `localhost:{port}` and mtui through Traefik.
+
+## Not yet built
+
+- **Postgres storage per server:** an optional `db-{shortid}` Postgres container per server on an
+  internal per-server network, with the engine started only once it is healthy and the backend keys
+  merged into `world.mt`. SQLite stays the default.
+- **Jobs and backups:** jobs carried in the desired state, `pg_dump` snapshots uploaded to S3 through
+  presigned URLs from the manager (nodes hold no S3 credentials), retention and restore.
+- **SQLite export and import:** built on the engine's `--migrate*` flags, so the hosting never
+  depends on Luanti's database schemas.
+
+Out of scope so far: billing, custom domains, metrics, mail.

@@ -367,8 +367,9 @@ func (c *Core) AgentHeartbeat(n *types.Node, req *agentapi.HeartbeatRequest, rem
 	return &agentapi.HeartbeatResponse{DesiredRevision: rev}, nil
 }
 
-// reportedIPs prefers the addresses the agent reports (PUBLIC_IPV4/6) and falls
-// back to the address the request came from.
+// reportedIPs prefers the addresses a relay reports (its PUBLIC_IPV4/6) and
+// falls back to the address the request came from. Agents report none, so for
+// nodes it always records the request's address.
 func reportedIPs(ipv4, ipv6, remoteIP string) (string, string) {
 	if ipv4 == "" && ipv6 == "" && remoteIP != "" {
 		if strings.Contains(remoteIP, ":") {

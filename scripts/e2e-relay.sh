@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # End-to-end check of a node behind a relay in the dev compose environment
-# (plan §9, "end-to-end in dev compose"). Runs as its own compose project, so
+# (docs/architecture.md, "Testing"). Runs as its own compose project, so
 # the normal dev database, volumes and agent data dir stay untouched.
 #
 #   scripts/e2e-relay.sh up      start everything, set up relay, node and server, then check

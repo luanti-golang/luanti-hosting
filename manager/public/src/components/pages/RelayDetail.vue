@@ -3,7 +3,7 @@ import { onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { get_relay, update_relay, rotate_relay_token, disable_relay, enable_relay, delete_relay } from "../../api/relay";
 import { format_time, format_ago, format_bytes } from "../../util/format";
-import type { Node, Relay, RelaySettings, Server } from "../../types";
+import type { ComposeOptions, Node, Relay, RelaySettings, Server } from "../../types";
 import RelayState from "../RelayState.vue";
 import NodeState from "../NodeState.vue";
 import RelayForm from "../RelayForm.vue";
@@ -14,6 +14,8 @@ import { set_crumb_label } from "../../service/breadcrumb";
 import { get_update_settings } from "../../api/update";
 import { update_target } from "../../util/update";
 import UpdateStatus from "../UpdateStatus.vue";
+import RelayComposeOptions from "../RelayComposeOptions.vue";
+import { new_compose_options } from "../../util/compose";
 
 const props = defineProps<{ id: string }>();
 const router = useRouter();
@@ -23,7 +25,7 @@ const nodes = ref<Node[]>([]);
 const servers = ref<Server[]>([]);
 const edit = ref<RelaySettings | null>(null);
 const compose = ref<string | null>(null);
-const acme_email = ref("");
+const compose_opts = ref<ComposeOptions>(new_compose_options());
 const saved = ref(false);
 const global_version = ref("");
 
@@ -57,7 +59,7 @@ async function rotate() {
 	if (!confirm("Rotate the token? The running relay loses access until it is reinstalled with the new compose file.")) {
 		return;
 	}
-	const r = await rotate_relay_token(props.id, acme_email.value);
+	const r = await rotate_relay_token(props.id, compose_opts.value);
 	if (r) {
 		relay.value = r.relay;
 		compose.value = r.compose;
@@ -143,8 +145,8 @@ onMounted(async () => {
 					<div class="card-body">
 						<RelayForm v-model="edit" :create="false"/>
 						<hr>
-						<label class="form-label">ACME email for a new compose file</label>
-						<input class="form-control" type="email" v-model="acme_email" placeholder="only used when rotating the token">
+						<p class="form-text mt-0">For the compose file of a new token, only used when rotating it:</p>
+						<RelayComposeOptions v-model="compose_opts"/>
 					</div>
 					<div class="card-footer d-flex align-items-center justify-content-end gap-2">
 						<span class="text-success" v-if="saved"><i class="fa fa-check"></i> Saved</span>

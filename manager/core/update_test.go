@@ -44,7 +44,7 @@ func TestUpdateSettings(t *testing.T) {
 	assert.Equal(t, "1.1.0", info.Version)
 	// new installs start at the wanted version
 	assert.Contains(t, e.c.InstallCommand(n, "token"), "ghcr.io/org/luanti-hosting-agent:1.2.0")
-	compose, err := e.c.RelayCompose(r, "token", "ops@example.org")
+	compose, err := e.c.RelayCompose(r, "token", core.ComposeOptions{ACMEEmail: "ops@example.org"})
 	require.NoError(t, err)
 	assert.Equal(t, 2, strings.Count(compose, `"ghcr.io/org/luanti-hosting-relay:1.1.0"`), compose)
 

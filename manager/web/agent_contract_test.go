@@ -27,7 +27,9 @@ func (d *contractDocker) Version(context.Context) (string, error) { return "29.0
 
 func (d *contractDocker) EnsureImage(context.Context, string) error { return nil }
 
-func (d *contractDocker) Inspect(context.Context, string) (*docker.ContainerInfo, error) { return nil, nil }
+func (d *contractDocker) Inspect(context.Context, string) (*docker.ContainerInfo, error) {
+	return nil, nil
+}
 
 func (d *contractDocker) Run(context.Context, *docker.ContainerSpec) error { return nil }
 
@@ -62,7 +64,7 @@ func TestAgentContract(t *testing.T) {
 	defer srv.Close()
 
 	rl, _, err := api.Core().CreateRelay(&core.RelaySettings{
-		Name: "relay", PortRangeStart: 40000, PortRangeEnd: 40009, TunnelPort: 7400, ACMEEmail: "ops@example.org",
+		Name: "relay", PortRangeStart: 40000, PortRangeEnd: 40009, TunnelPort: 7400, ComposeOptions: core.ComposeOptions{ACMEEmail: "ops@example.org"},
 	}, "admin")
 	require.NoError(t, err)
 	node, token, err := api.Core().CreateNode(&core.NodeSettings{Name: "contract", RelayID: rl.ID}, "admin")

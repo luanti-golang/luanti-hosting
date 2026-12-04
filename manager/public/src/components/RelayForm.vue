@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // edits relay settings; the name is only editable on create
 import type { RelaySettings } from "../types";
+import RelayComposeOptions from "./RelayComposeOptions.vue";
 
 defineProps<{ create: boolean }>();
 const r = defineModel<RelaySettings>({ required: true });
@@ -38,13 +39,9 @@ const r = defineModel<RelaySettings>({ required: true });
 				An image tag or digest this relay runs instead of the <router-link to="/admin/updates">global version</router-link>.
 			</div>
 		</div>
-		<div class="col-md-6" v-if="create">
-			<label class="form-label">ACME email</label>
-			<input class="form-control" type="email" v-model="r.acme_email" placeholder="ops@example.org">
-			<div class="form-text">
-				Traefik next to the relay serves mtui over HTTPS with Let's Encrypt certificates. Only goes into the
-				compose file. Leave empty for the manager's default.
-			</div>
+		<div class="col-12" v-if="create">
+			<hr>
+			<RelayComposeOptions v-model="r"/>
 		</div>
 	</div>
 </template>

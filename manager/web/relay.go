@@ -77,11 +77,11 @@ func (a *Api) GetRelay(w http.ResponseWriter, r *http.Request) {
 }
 
 // sendRelayInstall answers with the relay and its compose file.
-func (a *Api) sendRelayInstall(w http.ResponseWriter, rl *types.Relay, token, acmeEmail string, err error) {
+func (a *Api) sendRelayInstall(w http.ResponseWriter, rl *types.Relay, token string, opts core.ComposeOptions, err error) {
 	if sendCoreError(w, err) {
 		return
 	}
-	compose, err := a.core.RelayCompose(rl, token, acmeEmail)
+	compose, err := a.core.RelayCompose(rl, token, opts)
 	if !sendCoreError(w, err) {
 		SendJSON(w, &RelayInstall{Relay: rl, Compose: compose})
 	}
@@ -93,7 +93,7 @@ func (a *Api) CreateRelay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rl, token, err := a.core.CreateRelay(s, ClaimsFrom(r).UserID)
-	a.sendRelayInstall(w, rl, token, s.ACMEEmail, err)
+	a.sendRelayInstall(w, rl, token, s.ComposeOptions, err)
 }
 
 func (a *Api) UpdateRelay(w http.ResponseWriter, r *http.Request) {
@@ -107,14 +107,14 @@ func (a *Api) UpdateRelay(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// RotateRelayToken takes an optional {"acme_email": ...} body for the new compose file.
+// RotateRelayToken takes optional core.ComposeOptions as body for the new compose file.
 func (a *Api) RotateRelayToken(w http.ResponseWriter, r *http.Request) {
-	s := &core.RelaySettings{}
-	if r.ContentLength != 0 && !decodeJSON(w, r, s) {
+	opts := core.ComposeOptions{}
+	if r.ContentLength != 0 && !decodeJSON(w, r, &opts) {
 		return
 	}
-	rl, token, err := a.core.RotateRelayToken(mux.Vars(r)["id"], s.ACMEEmail, ClaimsFrom(r).UserID)
-	a.sendRelayInstall(w, rl, token, s.ACMEEmail, err)
+	rl, token, err := a.core.RotateRelayToken(mux.Vars(r)["id"], opts, ClaimsFrom(r).UserID)
+	a.sendRelayInstall(w, rl, token, opts, err)
 }
 
 func (a *Api) SetRelayDisabled(disabled bool) http.HandlerFunc {

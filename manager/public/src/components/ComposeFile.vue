@@ -18,7 +18,7 @@ async function copy() {
 			<p class="small text-body-secondary">
 				Save this as <code>docker-compose.yml</code> on the relay host and run <code>docker compose up -d</code>.
 				The host needs a public address and these ports open: the public UDP range, the tunnel port
-				(TCP and UDP) and, with HTTPS, 80 and 443. The registration token in it works once and
+				(TCP and UDP) and, with the bundled Traefik, 80 and 443. The registration token in it works once and
 				expires in 24 hours; it is not shown again.
 			</p>
 			<pre class="bg-body p-3 rounded border"><code>{{compose}}</code></pre>

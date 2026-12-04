@@ -190,13 +190,22 @@ export interface RelaySummary extends Relay {
 	route_count: number;
 }
 
-export interface RelaySettings {
+// options that only go into a generated relay compose file and are not stored
+export interface ComposeOptions {
+	acme_email: string; // for the bundled Traefik; empty uses the manager's default
+	external_traefik?: boolean; // a Traefik already on the relay host instead of the bundled one
+	traefik_dynamic_dir?: string; // the directory its file provider watches
+	traefik_entrypoint?: string; // empty: websecure
+	traefik_certresolver?: string; // empty: no resolver
+	traefik_network?: "host" | "bridge";
+}
+
+export interface RelaySettings extends ComposeOptions {
 	name: string;
 	alias: string;
 	port_range_start: number;
 	port_range_end: number;
 	tunnel_port: number;
-	acme_email: string; // only used for the compose file, not stored
 	relay_version_override?: string; // empty follows the global version
 }
 

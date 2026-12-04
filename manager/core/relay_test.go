@@ -21,7 +21,7 @@ var (
 func relaySettings(name string) *core.RelaySettings {
 	return &core.RelaySettings{
 		Name: name, PortRangeStart: 40000, PortRangeEnd: 40009, TunnelPort: 7400,
-		ACMEEmail: "admin@example.org",
+		ComposeOptions: core.ComposeOptions{ACMEEmail: "admin@example.org"},
 	}
 }
 
@@ -56,8 +56,8 @@ func TestCreateRelayValidation(t *testing.T) {
 		{Name: "ok", PortRangeStart: 40000, PortRangeEnd: 40009, TunnelPort: 80},
 		{Name: "ok", PortRangeStart: 40000, PortRangeEnd: 40009, TunnelPort: 40005}, // inside the range
 		{Name: "ok", PortRangeStart: 40000, PortRangeEnd: 40009, TunnelPort: 7400},  // no acme email
-		{Name: "ok", PortRangeStart: 40000, PortRangeEnd: 40009, TunnelPort: 7400, ACMEEmail: "not an email"},
-		{Name: "ok", PortRangeStart: 40000, PortRangeEnd: 40009, TunnelPort: 7400, ACMEEmail: "a@b\"\n  evil: yes"},
+		{Name: "ok", PortRangeStart: 40000, PortRangeEnd: 40009, TunnelPort: 7400, ComposeOptions: core.ComposeOptions{ACMEEmail: "not an email"}},
+		{Name: "ok", PortRangeStart: 40000, PortRangeEnd: 40009, TunnelPort: 7400, ComposeOptions: core.ComposeOptions{ACMEEmail: "a@b\"\n  evil: yes"}},
 	} {
 		_, _, err := e.c.CreateRelay(s, e.admin.ID)
 		var ve *core.ValidationError
@@ -81,7 +81,7 @@ func TestRelayCompose(t *testing.T) {
 	r, token, err := e.c.CreateRelay(relaySettings("relay-1"), e.admin.ID)
 	require.NoError(t, err)
 
-	out, err := e.c.RelayCompose(r, token, "admin@example.org")
+	out, err := e.c.RelayCompose(r, token, core.ComposeOptions{ACMEEmail: "admin@example.org"})
 	require.NoError(t, err)
 	var doc struct {
 		Services map[string]struct {
@@ -104,13 +104,78 @@ func TestRelayCompose(t *testing.T) {
 	assert.Contains(t, traefik.Command, "--providers.http.endpoint=http://127.0.0.1:7481/traefik/config")
 
 	// the manager's default email, and a hostile one is not accepted at all
-	_, err = e.c.RelayCompose(r, token, "")
+	_, err = e.c.RelayCompose(r, token, core.ComposeOptions{})
 	var ve *core.ValidationError
 	assert.ErrorAs(t, err, &ve)
 	e.cfg.ACMEEmail = "default@example.org"
-	out, err = e.c.RelayCompose(r, token, "")
+	out, err = e.c.RelayCompose(r, token, core.ComposeOptions{})
 	require.NoError(t, err)
 	assert.Contains(t, out, "acme.email=default@example.org")
+}
+
+func TestRelayComposeExternalTraefik(t *testing.T) {
+	e := setupServerCore(t)
+	// no ACME email anywhere: the existing Traefik has its own resolver
+	s := relaySettings("relay-1")
+	s.ComposeOptions = core.ComposeOptions{ExternalTraefik: true, TraefikDynamicDir: "/etc/traefik/dynamic/"}
+	r, token, err := e.c.CreateRelay(s, e.admin.ID)
+	require.NoError(t, err)
+
+	type service struct {
+		Volumes     []string          `yaml:"volumes"`
+		Environment map[string]string `yaml:"environment"`
+	}
+	parse := func(opts core.ComposeOptions) map[string]service {
+		out, err := e.c.RelayCompose(r, token, opts)
+		require.NoError(t, err)
+		var doc struct {
+			Services map[string]service `yaml:"services"`
+		}
+		require.NoError(t, yaml.Unmarshal([]byte(out), &doc), out)
+		return doc.Services
+	}
+
+	// Traefik on the host network reaches the relay on loopback
+	services := parse(s.ComposeOptions)
+	assert.NotContains(t, services, "traefik")
+	assert.Contains(t, services, "updater")
+	relay := services["relay"]
+	assert.Equal(t, []string{"/data/relay:/data/relay", "/etc/traefik/dynamic:/traefik-dynamic"}, relay.Volumes)
+	assert.Equal(t, map[string]string{
+		"MANAGER_URL": "https://hosting.example", "RELAY_ID": r.ID, "RELAY_TOKEN": token, "TUNNEL_PORT": "7400",
+		"TRAEFIK_FILE":         "/traefik-dynamic/luanti-relay-relay-1.yml",
+		"TRAEFIK_ENTRYPOINT":   "websecure",
+		"TRAEFIK_CERTRESOLVER": "",
+	}, relay.Environment)
+
+	// on a docker bridge network, through the docker0 gateway
+	relay = parse(core.ComposeOptions{
+		ExternalTraefik: true, TraefikDynamicDir: "/srv/traefik/conf.d", TraefikEntrypoint: "https",
+		TraefikCertResolver: "letsencrypt", TraefikNetwork: core.TraefikNetworkBridge,
+	})["relay"]
+	assert.Equal(t, "https", relay.Environment["TRAEFIK_ENTRYPOINT"])
+	assert.Equal(t, "letsencrypt", relay.Environment["TRAEFIK_CERTRESOLVER"])
+	assert.Equal(t, "172.17.0.1:7480", relay.Environment["HTTP_LISTEN"])
+	assert.Equal(t, "http://host.docker.internal:7480", relay.Environment["TRAEFIK_BACKEND_URL"])
+
+	for _, opts := range []core.ComposeOptions{
+		{ExternalTraefik: true},
+		{ExternalTraefik: true, TraefikDynamicDir: "relative/dir"},
+		{ExternalTraefik: true, TraefikDynamicDir: "/etc/../root"},
+		{ExternalTraefik: true, TraefikDynamicDir: "/etc/traefik:/x"},
+		{ExternalTraefik: true, TraefikDynamicDir: "/d", TraefikEntrypoint: "a`b"},
+		{ExternalTraefik: true, TraefikDynamicDir: "/d", TraefikCertResolver: "le\n"},
+		{ExternalTraefik: true, TraefikDynamicDir: "/d", TraefikNetwork: "overlay"},
+		{ExternalTraefik: true, TraefikDynamicDir: "/d", ACMEEmail: "not an email"},
+	} {
+		_, err := e.c.RelayCompose(r, token, opts)
+		var ve *core.ValidationError
+		assert.ErrorAs(t, err, &ve, "%+v", opts)
+	}
+
+	// a rotation needs no email either
+	_, _, err = e.c.RotateRelayToken(r.ID, core.ComposeOptions{ExternalTraefik: true, TraefikDynamicDir: "/d"}, e.admin.ID)
+	require.NoError(t, err)
 }
 
 func TestRelayRegistrationAndHeartbeat(t *testing.T) {
@@ -454,7 +519,7 @@ func TestRelayTokenRotation(t *testing.T) {
 	r := e.onlineRelay(t, "relay-1", 40000, 40009)
 
 	// without an email the rotation is refused and changes nothing
-	_, _, err := e.c.RotateRelayToken(r.ID, "", e.admin.ID)
+	_, _, err := e.c.RotateRelayToken(r.ID, core.ComposeOptions{}, e.admin.ID)
 	var ve *core.ValidationError
 	assert.ErrorAs(t, err, &ve)
 	got, err := e.repos.RelayRepo.GetByID(r.ID)
@@ -462,7 +527,7 @@ func TestRelayTokenRotation(t *testing.T) {
 	assert.Equal(t, types.RelayStateOnline, got.State)
 	assert.NotEmpty(t, got.TokenHash, "the secret still works")
 
-	rotated, token, err := e.c.RotateRelayToken(r.ID, "admin@example.org", e.admin.ID)
+	rotated, token, err := e.c.RotateRelayToken(r.ID, core.ComposeOptions{ACMEEmail: "admin@example.org"}, e.admin.ID)
 	require.NoError(t, err)
 	assert.Equal(t, types.RelayStateCreated, rotated.State)
 	assert.Empty(t, rotated.TokenHash, "the old secret is gone")
@@ -470,7 +535,7 @@ func TestRelayTokenRotation(t *testing.T) {
 		RelayID: r.ID, RegistrationToken: token, TunnelCertFingerprint: fpRelay,
 	}, "198.51.100.8")
 	require.NoError(t, err)
-	_, _, err = e.c.RotateRelayToken("missing", "", e.admin.ID)
+	_, _, err = e.c.RotateRelayToken("missing", core.ComposeOptions{}, e.admin.ID)
 	assert.ErrorIs(t, err, core.ErrNotFound)
 
 }

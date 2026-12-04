@@ -40,7 +40,7 @@ func TestRelayContract(t *testing.T) {
 
 	c := api.Core()
 	rl, token, err := c.CreateRelay(&core.RelaySettings{
-		Name: "contract", PortRangeStart: gamePort, PortRangeEnd: gamePort, TunnelPort: tunnelPort, ACMEEmail: "ops@example.org",
+		Name: "contract", PortRangeStart: gamePort, PortRangeEnd: gamePort, TunnelPort: tunnelPort, ComposeOptions: core.ComposeOptions{ACMEEmail: "ops@example.org"},
 	}, "admin")
 	require.NoError(t, err)
 	node, _, err := c.CreateNode(&core.NodeSettings{Name: "behind", MaxServers: 5, RelayID: rl.ID}, "admin")
@@ -147,7 +147,7 @@ func TestRelayedNodeContract(t *testing.T) {
 
 	c := api.Core()
 	rl, relayToken, err := c.CreateRelay(&core.RelaySettings{
-		Name: "r", PortRangeStart: gamePort, PortRangeEnd: gamePort, TunnelPort: tunnelPort, ACMEEmail: "ops@example.org",
+		Name: "r", PortRangeStart: gamePort, PortRangeEnd: gamePort, TunnelPort: tunnelPort, ComposeOptions: core.ComposeOptions{ACMEEmail: "ops@example.org"},
 	}, "admin")
 	require.NoError(t, err)
 	node, agentToken, err := c.CreateNode(&core.NodeSettings{Name: "behind", MaxServers: 5, RelayID: rl.ID}, "admin")

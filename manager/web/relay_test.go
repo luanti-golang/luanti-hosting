@@ -203,4 +203,10 @@ func TestRelayLifecycleOverHTTP(t *testing.T) {
 	cfg.ACMEEmail = "default@example.org"
 	require.Equal(t, 200, admin.do("POST", "/api/admin/relays/"+relayID+"/rotate-token", nil, &rotated))
 	assert.Contains(t, rotated.Compose, "acme.email=default@example.org")
+	// the options are the body's top-level fields
+	require.Equal(t, 200, admin.do("POST", "/api/admin/relays/"+relayID+"/rotate-token", map[string]any{
+		"external_traefik": true, "traefik_dynamic_dir": "/etc/traefik/dynamic", "traefik_network": "bridge",
+	}, &rotated))
+	assert.NotContains(t, rotated.Compose, "traefik:v3")
+	assert.Contains(t, rotated.Compose, `TRAEFIK_BACKEND_URL: "http://host.docker.internal:7480"`)
 }

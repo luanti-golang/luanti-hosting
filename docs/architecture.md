@@ -185,6 +185,8 @@ HTTP provider) and the updater.
 - **Instructing Traefik:** the relay serves Traefik's dynamic config (polled every 5 s): one router
   per server, rule `Host({fqdn})`, entrypoint `websecure`, the ACME resolver, the relay's HTTP
   listener as service. Traefik obtains and renews the certificates.
+- **An existing Traefik** (one that already owns ports 80/443) can take the bundled one's place, see
+  [Relay behind an existing Traefik](#relay-behind-an-existing-traefik).
 - **Status:** per node whether the tunnel is connected, since when, and bytes transferred; per route
   OK or `ERROR(msg)` (e.g. a port already taken on the host).
 - **Updater** (`relay updater`, the same image): the relay faces the internet, so it gets no docker
@@ -194,6 +196,48 @@ HTTP provider) and the updater.
   [Updates](#updates)), then its own, and writes `status.json` (image, update state), which the
   relay reports in its heartbeat. It finds the relay as the service `relay` of its own compose
   project, or by `RELAY_CONTAINER`. Traefik is not updated automatically.
+
+### Relay behind an existing Traefik
+
+The relay also writes its dynamic config to `TRAEFIK_FILE` when that is set, for the file provider
+of a Traefik that is already on the host (`providers.file.directory` with `watch=true`). It replaces
+the file atomically through a hidden temporary file, writes it on the first reconcile after a start
+(the routers of the last run stay until then) and on every change, and reports a failed write as
+`ERROR` on the servers with mtui, retrying on each reconcile. The content is JSON, which is valid
+YAML; the name must end in `.yml` or `.yaml`, the only files Traefik's file provider reads.
+
+The routers are named `server-{id}@file` and the service `relay@file`. `TRAEFIK_ENTRYPOINT` and
+`TRAEFIK_CERTRESOLVER` name the existing Traefik's TLS entrypoint and ACME resolver; an empty
+resolver enables TLS without one (a wildcard certificate Traefik already has). HTTP→HTTPS redirects
+are left to the existing Traefik. `TRAEFIK_BACKEND_URL` is where that Traefik reaches the relay's
+HTTP listener.
+
+The manager generates this setup when "Use a Traefik already running on the relay host" is
+checked on create or token rotation (`external_traefik` with `traefik_dynamic_dir`,
+`traefik_entrypoint`, `traefik_certresolver` and `traefik_network` = host|bridge in the request; like
+`acme_email`, they only shape the compose file and are not stored). It leaves the `traefik` service
+out, needs no ACME email and changes the relay like this:
+
+```yaml
+  relay:
+    # ... as generated
+    volumes: ["/data/relay:/data/relay", "/etc/traefik/dynamic:/traefik-dynamic"]
+    environment:
+      # ... as generated
+      TRAEFIK_FILE: /traefik-dynamic/luanti-relay-{name}.yml
+      TRAEFIK_ENTRYPOINT: https          # the existing Traefik's TLS entrypoint
+      TRAEFIK_CERTRESOLVER: letsencrypt  # its ACME resolver, or "" for no resolver
+      # with traefik_network bridge, for a Traefik on a docker bridge network:
+      HTTP_LISTEN: 172.17.0.1:7480
+      TRAEFIK_BACKEND_URL: http://host.docker.internal:7480
+```
+
+A Traefik on a bridge network then needs `extra_hosts: ["host.docker.internal:host-gateway"]`.
+Mount the directory, not the file: a bind-mounted file loses Traefik's watch when the relay
+replaces it. The HTTP listener must not be reachable from the internet: it serves mtui without TLS
+and passes on the `X-Forwarded-*` headers it receives. Bind it to loopback or the bridge address,
+never to `0.0.0.0` without a firewall. The relay keeps serving the HTTP provider endpoint on
+`TRAEFIK_LISTEN`, which is unused in this setup.
 
 ## Tunnel
 
@@ -317,7 +361,7 @@ going OFFLINE changes no desired state: its servers show "relay offline" and not
 |---|---|
 | manager | `BASEURL`, `JWT_KEY`, `COOKIE_SECURE`, `WEBDEV`, `ADMIN_USERS`, `TRUST_PROXY`, `SERVER_CREATE_ADMIN_ONLY`, `DEFAULT_ENGINE_VERSION`, `DEFAULT_UI_VERSION`, `GITHUB_CLIENTID/SECRET`, `DISCORD_CLIENTID/SECRET`, `CDB_CLIENTID/SECRET`, `DNS_PROVIDER` (hetzner\|none), `HETZNER_DNS_TOKEN`, `HETZNER_ZONE_NAME`, `SERVER_DOMAIN_SUFFIX`, `AGENT_IMAGE`, `RELAY_IMAGE`, `ACME_EMAIL`, `PG*`, `LOGLEVEL` |
 | agent | `MANAGER_URL`, `AGENT_ID`, `AGENT_TOKEN`, `DATA_DIR`, `AGENT_CONTAINER`, `POLL_INTERVAL`, `ENGINE_IMAGE`, `UI_IMAGE`, `MTUI_FEATURES`, `PROVISION_GAME`, `SELF_UPDATE`, proxy vars, `LOGLEVEL` |
-| relay | `MANAGER_URL`, `RELAY_ID`, `RELAY_TOKEN`, `DATA_DIR`, `PUBLIC_IPV4/6`, `TUNNEL_PORT`, `HTTP_LISTEN`, `TRAEFIK_LISTEN`, `POLL_INTERVAL`, `LOGLEVEL` |
+| relay | `MANAGER_URL`, `RELAY_ID`, `RELAY_TOKEN`, `DATA_DIR`, `PUBLIC_IPV4/6`, `TUNNEL_PORT`, `HTTP_LISTEN`, `TRAEFIK_LISTEN`, `TRAEFIK_FILE`, `TRAEFIK_ENTRYPOINT`, `TRAEFIK_CERTRESOLVER`, `TRAEFIK_BACKEND_URL`, `POLL_INTERVAL`, `LOGLEVEL` |
 | relay updater | `DATA_DIR`, `RELAY_CONTAINER`, `UPDATER_CONTAINER` (default: its hostname), `LOGLEVEL` |
 
 Traefik is configured by flags in the generated compose file.

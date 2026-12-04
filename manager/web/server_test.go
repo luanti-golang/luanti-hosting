@@ -20,7 +20,7 @@ import (
 // nodes behind it accept servers.
 func registeredRelay(t *testing.T, c *core.Core, name string) *types.Relay {
 	r, token, err := c.CreateRelay(&core.RelaySettings{
-		Name: name, PortRangeStart: 40000, PortRangeEnd: 40009, TunnelPort: 7400, ACMEEmail: "ops@example.org",
+		Name: name, PortRangeStart: 40000, PortRangeEnd: 40009, TunnelPort: 7400, ComposeOptions: core.ComposeOptions{ACMEEmail: "ops@example.org"},
 	}, "admin")
 	require.NoError(t, err)
 	_, err = c.RegisterRelay(&agentapi.RelayRegisterRequest{

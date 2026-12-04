@@ -5,9 +5,11 @@ import type { RelayInstall, RelaySettings } from "../../types";
 import RelayForm from "../RelayForm.vue";
 import ComposeFile from "../ComposeFile.vue";
 import PageHeader from "../PageHeader.vue";
+import { new_compose_options } from "../../util/compose";
 
 const relay = ref<RelaySettings>({
-	name: "", alias: "", port_range_start: 30000, port_range_end: 30999, tunnel_port: 7400, acme_email: ""
+	name: "", alias: "", port_range_start: 30000, port_range_end: 30999, tunnel_port: 7400,
+	...new_compose_options()
 });
 const result = ref<RelayInstall | null>(null);
 

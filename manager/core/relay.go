@@ -32,14 +32,51 @@ type RelaySettings struct {
 	PortRangeStart int    `json:"port_range_start"` // public UDP ports, one per server
 	PortRangeEnd   int    `json:"port_range_end"`
 	TunnelPort     int    `json:"tunnel_port"` // TCP and UDP port agents connect to
-	// ACMEEmail only goes into the generated compose file and is not stored;
-	// empty uses ACME_EMAIL.
-	ACMEEmail string `json:"acme_email"`
+	// ComposeOptions shape the compose file returned on create; not stored
+	ComposeOptions
 	// RelayVersionOverride replaces the global relay version; empty follows it
 	RelayVersionOverride string `json:"relay_version_override"`
 }
 
-var emailLike = regexp.MustCompile(`^[^\s@"']+@[^\s@"']+$`)
+// Traefik network modes for ComposeOptions.TraefikNetwork.
+const (
+	TraefikNetworkHost   = "host"
+	TraefikNetworkBridge = "bridge"
+)
+
+// Where the relay listens and an external Traefik on a docker bridge network
+// reaches it: the default docker0 gateway, which host.docker.internal resolves
+// to with extra_hosts host-gateway.
+const (
+	bridgeHTTPListen = "172.17.0.1:7480"
+	bridgeBackendURL = "http://host.docker.internal:7480"
+)
+
+// ComposeOptions only go into a generated compose file and are not stored.
+type ComposeOptions struct {
+	// ACMEEmail is for the bundled Traefik's certificates; empty uses
+	// ACME_EMAIL. Not needed with ExternalTraefik.
+	ACMEEmail string `json:"acme_email"`
+	// ExternalTraefik leaves the bundled Traefik out: the relay writes its
+	// routers into TraefikDynamicDir, the directory a Traefik already on the
+	// host watches with its file provider.
+	ExternalTraefik   bool   `json:"external_traefik"`
+	TraefikDynamicDir string `json:"traefik_dynamic_dir"`
+	// TraefikEntrypoint is that Traefik's TLS entrypoint; empty means websecure.
+	TraefikEntrypoint string `json:"traefik_entrypoint"`
+	// TraefikCertResolver is its ACME resolver; empty means none, for a
+	// certificate it already has (e.g. a wildcard).
+	TraefikCertResolver string `json:"traefik_certresolver"`
+	// TraefikNetwork is where that Traefik runs: host (default), reaching the
+	// relay on loopback, or a docker bridge network.
+	TraefikNetwork string `json:"traefik_network"`
+}
+
+var (
+	emailLike       = regexp.MustCompile(`^[^\s@"']+@[^\s@"']+$`)
+	traefikNameLike = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+	hostPathLike    = regexp.MustCompile(`^/[A-Za-z0-9._/-]*$`)
+)
 
 func (c *Core) validateRelaySettings(s *RelaySettings) error {
 	if !ValidateDNSLabel(s.Name) {
@@ -57,22 +94,46 @@ func (c *Core) validateRelaySettings(s *RelaySettings) error {
 	if s.TunnelPort >= s.PortRangeStart && s.TunnelPort <= s.PortRangeEnd {
 		return invalid("tunnel port must lie outside the public port range")
 	}
-	if s.ACMEEmail != "" && !emailLike.MatchString(s.ACMEEmail) {
-		return invalid("acme email is not a valid address")
-	}
 	return validateUpdateVersion("relay version", s.RelayVersionOverride)
 }
 
-// acmeEmail picks the email for the compose file. Traefik cannot get
-// certificates for mtui without one.
-func (c *Core) acmeEmail(email string) (string, error) {
-	if email == "" {
-		email = c.cfg.ACMEEmail
+// composeOptions checks the options and fills in the defaults: the manager's
+// ACME email, without which the bundled Traefik cannot get certificates for
+// mtui, and the external Traefik's entrypoint and network.
+func (c *Core) composeOptions(o ComposeOptions) (ComposeOptions, error) {
+	if o.ACMEEmail != "" && !emailLike.MatchString(o.ACMEEmail) {
+		return o, invalid("acme email is not a valid address")
 	}
-	if email == "" {
-		return "", invalid("an acme email is required (or set ACME_EMAIL on the manager)")
+	if !o.ExternalTraefik {
+		if o.ACMEEmail == "" {
+			o.ACMEEmail = c.cfg.ACMEEmail
+		}
+		if o.ACMEEmail == "" {
+			return o, invalid("an acme email is required (or set ACME_EMAIL on the manager)")
+		}
+		return o, nil
 	}
-	return email, nil
+	o.TraefikDynamicDir = strings.TrimRight(o.TraefikDynamicDir, "/")
+	if !hostPathLike.MatchString(o.TraefikDynamicDir) || strings.Contains(o.TraefikDynamicDir, "..") {
+		return o, invalid("traefik dynamic config directory must be an absolute path on the relay host")
+	}
+	if o.TraefikEntrypoint == "" {
+		o.TraefikEntrypoint = "websecure"
+	}
+	if !traefikNameLike.MatchString(o.TraefikEntrypoint) {
+		return o, invalid("traefik entrypoint is not a valid name")
+	}
+	if o.TraefikCertResolver != "" && !traefikNameLike.MatchString(o.TraefikCertResolver) {
+		return o, invalid("traefik cert resolver is not a valid name")
+	}
+	switch o.TraefikNetwork {
+	case "":
+		o.TraefikNetwork = TraefikNetworkHost
+	case TraefikNetworkHost, TraefikNetworkBridge:
+	default:
+		return o, invalid("traefik network must be host or bridge")
+	}
+	return o, nil
 }
 
 // CreateRelay creates a relay in state CREATED and returns its one-time
@@ -81,7 +142,7 @@ func (c *Core) CreateRelay(s *RelaySettings, adminID string) (*types.Relay, stri
 	if err := c.validateRelaySettings(s); err != nil {
 		return nil, "", err
 	}
-	if _, err := c.acmeEmail(s.ACMEEmail); err != nil {
+	if _, err := c.composeOptions(s.ComposeOptions); err != nil {
 		return nil, "", err
 	}
 	existing, err := c.repos.RelayRepo.GetByName(s.Name)
@@ -200,10 +261,10 @@ func bumpNode(tx *db.Repositories, nodeID string) error {
 
 // RotateRelayToken invalidates the relay's secret and any open registration
 // token, and returns a new registration token. The relay is CREATED again
-// until it registers with the new token. acmeEmail is for the compose file the
-// caller builds from the token; it is checked first, so that a rotation never
-// leaves a token nobody can turn into a compose file.
-func (c *Core) RotateRelayToken(id, acmeEmail, adminID string) (*types.Relay, string, error) {
+// until it registers with the new token. opts are for the compose file the
+// caller builds from the token; they are checked first, so that a rotation
+// never leaves a token nobody can turn into a compose file.
+func (c *Core) RotateRelayToken(id string, opts ComposeOptions, adminID string) (*types.Relay, string, error) {
 	r, err := c.repos.RelayRepo.GetByID(id)
 	if err != nil {
 		return nil, "", err
@@ -211,7 +272,7 @@ func (c *Core) RotateRelayToken(id, acmeEmail, adminID string) (*types.Relay, st
 	if r == nil {
 		return nil, "", ErrNotFound
 	}
-	if _, err = c.acmeEmail(acmeEmail); err != nil {
+	if _, err = c.composeOptions(opts); err != nil {
 		return nil, "", err
 	}
 	token := newToken()
@@ -287,28 +348,50 @@ func (c *Core) DeleteRelay(id, adminID string) error {
 }
 
 // RelayCompose is the docker-compose.yml an admin runs on the relay host: the
-// relay, its updater and Traefik in front of it for mtui. acmeEmail is the address for
-// Traefik's certificates; the registration token is the one-time token from
-// CreateRelay or RotateRelayToken.
-func (c *Core) RelayCompose(r *types.Relay, registrationToken, acmeEmail string) (string, error) {
-	acmeEmail, err := c.acmeEmail(acmeEmail)
+// relay, its updater and, unless opts.ExternalTraefik, Traefik in front of it
+// for mtui. The registration token is the one-time token from CreateRelay or
+// RotateRelayToken.
+func (c *Core) RelayCompose(r *types.Relay, registrationToken string, opts ComposeOptions) (string, error) {
+	opts, err := c.composeOptions(opts)
 	if err != nil {
 		return "", err
 	}
 	q := yamlString
 	image := c.installImage(c.cfg.RelayImage, db.SettingRelayVersion)
 	var b strings.Builder
+	if opts.ExternalTraefik {
+		fmt.Fprintf(&b, "# The relay writes its routers to %s, for the Traefik already on this host:\n", opts.TraefikDynamicDir)
+		fmt.Fprintf(&b, "#   --providers.file.directory=<that directory, as Traefik sees it> --providers.file.watch=true\n")
+		if opts.TraefikNetwork == TraefikNetworkBridge {
+			fmt.Fprintf(&b, "# On a docker bridge network, that Traefik reaches the relay at %s and needs\n", bridgeBackendURL)
+			fmt.Fprintf(&b, "#   extra_hosts: [\"host.docker.internal:host-gateway\"]\n")
+		}
+		fmt.Fprintf(&b, "# Port %s must not be reachable from the internet.\n", strings.SplitN(bridgeHTTPListen, ":", 2)[1])
+	}
+	volumes := []string{"/data/relay:/data/relay"}
+	if opts.ExternalTraefik {
+		volumes = append(volumes, opts.TraefikDynamicDir+":/traefik-dynamic")
+	}
 	fmt.Fprintf(&b, "services:\n")
 	fmt.Fprintf(&b, "  relay:\n")
 	fmt.Fprintf(&b, "    image: %s\n", q(image))
 	fmt.Fprintf(&b, "    network_mode: host\n")
 	fmt.Fprintf(&b, "    restart: unless-stopped\n")
-	fmt.Fprintf(&b, "    volumes: [\"/data/relay:/data/relay\"]\n")
+	fmt.Fprintf(&b, "    volumes: %s\n", yamlList(volumes))
 	fmt.Fprintf(&b, "    environment:\n")
 	fmt.Fprintf(&b, "      MANAGER_URL: %s\n", q(c.cfg.BaseURL))
 	fmt.Fprintf(&b, "      RELAY_ID: %s\n", q(r.ID))
 	fmt.Fprintf(&b, "      RELAY_TOKEN: %s\n", q(registrationToken))
 	fmt.Fprintf(&b, "      TUNNEL_PORT: %s\n", q(strconv.Itoa(r.TunnelPort)))
+	if opts.ExternalTraefik {
+		fmt.Fprintf(&b, "      TRAEFIK_FILE: %s\n", q("/traefik-dynamic/luanti-relay-"+r.Name+".yml"))
+		fmt.Fprintf(&b, "      TRAEFIK_ENTRYPOINT: %s\n", q(opts.TraefikEntrypoint))
+		fmt.Fprintf(&b, "      TRAEFIK_CERTRESOLVER: %s\n", q(opts.TraefikCertResolver))
+		if opts.TraefikNetwork == TraefikNetworkBridge {
+			fmt.Fprintf(&b, "      HTTP_LISTEN: %s\n", q(bridgeHTTPListen))
+			fmt.Fprintf(&b, "      TRAEFIK_BACKEND_URL: %s\n", q(bridgeBackendURL))
+		}
+	}
 	// the updater replaces the relay container when the manager names a new
 	// version. It holds the docker socket, so the public-facing relay does not;
 	// they share only the data dir, where the relay leaves the wanted version
@@ -318,6 +401,9 @@ func (c *Core) RelayCompose(r *types.Relay, registrationToken, acmeEmail string)
 	fmt.Fprintf(&b, "    command: [\"updater\"]\n")
 	fmt.Fprintf(&b, "    network_mode: none\n")
 	fmt.Fprintf(&b, "    volumes: [\"/var/run/docker.sock:/var/run/docker.sock\", \"/data/relay:/data/relay\"]\n")
+	if opts.ExternalTraefik {
+		return b.String(), nil
+	}
 	fmt.Fprintf(&b, "  traefik:\n")
 	fmt.Fprintf(&b, "    image: %s\n", q(TraefikImage))
 	fmt.Fprintf(&b, "    network_mode: host\n")
@@ -328,7 +414,7 @@ func (c *Core) RelayCompose(r *types.Relay, registrationToken, acmeEmail string)
 		"--entrypoints.web.address=:80",
 		"--entrypoints.web.http.redirections.entrypoint.to=websecure",
 		"--entrypoints.websecure.address=:443",
-		"--certificatesresolvers.le.acme.email=" + acmeEmail,
+		"--certificatesresolvers.le.acme.email=" + opts.ACMEEmail,
 		"--certificatesresolvers.le.acme.storage=/acme/acme.json",
 		"--certificatesresolvers.le.acme.httpchallenge.entrypoint=web",
 		"--providers.http.endpoint=http://127.0.0.1:7481/traefik/config",
@@ -337,6 +423,12 @@ func (c *Core) RelayCompose(r *types.Relay, registrationToken, acmeEmail string)
 		fmt.Fprintf(&b, "      - %s\n", q(arg))
 	}
 	return b.String(), nil
+}
+
+// yamlList writes a flow sequence of quoted strings.
+func yamlList(items []string) string {
+	b, _ := json.Marshal(items)
+	return string(b)
 }
 
 // yamlString quotes a value as a YAML scalar. JSON strings are valid YAML.

@@ -14,6 +14,8 @@ type Core struct {
 	dns   dns.Provider
 	// wakes the DNS reconcile after changes to nodes or servers
 	dnsTrigger chan struct{}
+	// the manager's own version: the image tag it was built as
+	version string
 }
 
 func New(repos *db.Repositories, cfg *types.Config) *Core {
@@ -25,6 +27,9 @@ func New(repos *db.Repositories, cfg *types.Config) *Core {
 	}
 	return &Core{repos: repos, cfg: cfg, dns: p, dnsTrigger: make(chan struct{}, 1)}
 }
+
+// SetVersion sets the manager's own version, as built into the binary.
+func (c *Core) SetVersion(v string) { c.version = v }
 
 // SetDNSProvider replaces the DNS provider, e.g. with dns.Memory in tests.
 func (c *Core) SetDNSProvider(p dns.Provider) { c.dns = p }

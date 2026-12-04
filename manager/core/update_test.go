@@ -101,3 +101,19 @@ func TestHeartbeatRecordsUpdates(t *testing.T) {
 	assert.Equal(t, "ghcr.io/org/relay:1.0", r.RelayImage)
 	assert.Equal(t, "UPDATING", r.UpdateState)
 }
+
+func TestUpdateSettingsLatestVersion(t *testing.T) {
+	e := setupServerCore(t)
+	for version, want := range map[string]string{
+		"":            "",
+		"dev":         "",
+		"1.2.0":       "1.2.0",
+		"sha-ab3c4d7": "sha-ab3c4d7",
+		"not a tag":   "",
+	} {
+		e.c.SetVersion(version)
+		s, err := e.c.GetUpdateSettings()
+		require.NoError(t, err)
+		assert.Equal(t, want, s.LatestVersion, version)
+	}
+}

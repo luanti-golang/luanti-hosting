@@ -220,6 +220,8 @@ export interface UpdateSettings {
 	// the repositories new installs use; installed ones keep their own
 	agent_repository: string;
 	relay_repository: string;
+	// the manager's own version, offered as the latest; empty for a dev build
+	latest_version: string;
 }
 
 export interface RelayDetail {

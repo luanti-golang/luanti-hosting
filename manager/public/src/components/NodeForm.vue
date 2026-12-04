@@ -1,8 +1,9 @@
 <script setup lang="ts">
 // edits node settings; the name and the relay are only editable on create
 import type { NodeSettings, RelaySummary } from "../types";
+import VersionInput from "./VersionInput.vue";
 
-defineProps<{ create: boolean, relays?: RelaySummary[] }>();
+defineProps<{ create: boolean, relays?: RelaySummary[], latest?: string }>();
 const n = defineModel<NodeSettings>({ required: true });
 </script>
 
@@ -24,7 +25,7 @@ const n = defineModel<NodeSettings>({ required: true });
 		</div>
 		<div class="col-md-8" v-if="!create">
 			<label class="form-label">Agent version override</label>
-			<input class="form-control" v-model.trim="n.agent_version_override" placeholder="follow the global version">
+			<VersionInput v-model="n.agent_version_override" :latest="latest" placeholder="follow the global version"/>
 			<div class="form-text">
 				An image tag or digest this node's agent runs instead of the
 				<router-link to="/admin/updates">global version</router-link>: try a release here first, or hold the node back.

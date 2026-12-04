@@ -28,6 +28,7 @@ const edit = ref<NodeSettings | null>(null);
 const install_command = ref<string | null>(null);
 const saved = ref(false);
 const global_version = ref("");
+const latest_version = ref("");
 
 async function load() {
 	const d = await get_node(props.id);
@@ -100,7 +101,9 @@ async function remove() {
 
 onMounted(async () => {
 	relays.value = await get_relays() ?? [];
-	global_version.value = (await get_update_settings())?.agent_version ?? "";
+	const u = await get_update_settings();
+	global_version.value = u?.agent_version ?? "";
+	latest_version.value = u?.latest_version ?? "";
 	await load();
 });
 </script>
@@ -156,7 +159,7 @@ onMounted(async () => {
 				<form @submit.prevent="save" class="card h-100" v-if="edit">
 					<div class="card-header">Settings</div>
 					<div class="card-body">
-						<NodeForm v-model="edit" :create="false"/>
+						<NodeForm v-model="edit" :create="false" :latest="latest_version"/>
 					</div>
 					<div class="card-footer d-flex align-items-center justify-content-end gap-2">
 						<span class="text-success" v-if="saved"><i class="fa fa-check"></i> Saved</span>

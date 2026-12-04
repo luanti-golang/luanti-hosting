@@ -28,6 +28,7 @@ const compose = ref<string | null>(null);
 const compose_opts = ref<ComposeOptions>(new_compose_options());
 const saved = ref(false);
 const global_version = ref("");
+const latest_version = ref("");
 
 const node_name = (id: string) => nodes.value.find(n => n.id == id)?.name ?? id;
 
@@ -79,7 +80,9 @@ async function remove() {
 }
 
 onMounted(async () => {
-	global_version.value = (await get_update_settings())?.relay_version ?? "";
+	const u = await get_update_settings();
+	global_version.value = u?.relay_version ?? "";
+	latest_version.value = u?.latest_version ?? "";
 	await load();
 });
 </script>
@@ -143,7 +146,7 @@ onMounted(async () => {
 				<form @submit.prevent="save" class="card h-100" v-if="edit">
 					<div class="card-header">Settings</div>
 					<div class="card-body">
-						<RelayForm v-model="edit" :create="false"/>
+						<RelayForm v-model="edit" :create="false" :latest="latest_version"/>
 						<hr>
 						<p class="form-text mt-0">For the compose file of a new token, only used when rotating it:</p>
 						<RelayComposeOptions v-model="compose_opts"/>

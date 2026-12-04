@@ -33,6 +33,7 @@ func NewApi(repos *db.Repositories, cfg *types.Config, version string) *Api {
 		oauth:         map[string]*oauth.OauthHandler{},
 		verifyCaptcha: captcha.VerifyString,
 	}
+	a.core.SetVersion(version)
 
 	for name, p := range map[string]struct {
 		provider oauth.ProviderType

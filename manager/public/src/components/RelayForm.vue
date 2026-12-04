@@ -2,8 +2,9 @@
 // edits relay settings; the name is only editable on create
 import type { RelaySettings } from "../types";
 import RelayComposeOptions from "./RelayComposeOptions.vue";
+import VersionInput from "./VersionInput.vue";
 
-defineProps<{ create: boolean }>();
+defineProps<{ create: boolean, latest?: string }>();
 const r = defineModel<RelaySettings>({ required: true });
 </script>
 
@@ -34,7 +35,7 @@ const r = defineModel<RelaySettings>({ required: true });
 		</div>
 		<div class="col-md-6" v-if="!create">
 			<label class="form-label">Relay version override</label>
-			<input class="form-control" v-model.trim="r.relay_version_override" placeholder="follow the global version">
+			<VersionInput v-model="r.relay_version_override" :latest="latest" placeholder="follow the global version"/>
 			<div class="form-text">
 				An image tag or digest this relay runs instead of the <router-link to="/admin/updates">global version</router-link>.
 			</div>

@@ -7,6 +7,7 @@ import type { Node, RelaySummary, UpdateSettings } from "../../types";
 import { image_version, update_target } from "../../util/update";
 import PageHeader from "../PageHeader.vue";
 import UpdateStatus from "../UpdateStatus.vue";
+import VersionInput from "../VersionInput.vue";
 
 const settings = ref<UpdateSettings | null>(null);
 const nodes = ref<Node[]>([]);
@@ -58,17 +59,19 @@ onMounted(load);
 				A version is an image tag or a <code>sha256:</code> digest; prefer fixed tags over moving ones like
 				<code>latest</code>. Each keeps the image repository it was installed from. Empty turns automatic
 				updates off. To try a version on one node or relay first, set its override on its page.
-				Upgrade the manager first, then relays, then agents.
+				Upgrade the manager first, then relays, then agents. <em>Latest</em> fills in the version of this
+				manager<span v-if="settings.latest_version"> (<code>{{settings.latest_version}}</code>)</span>: the same build
+				of the agent and relay; save to roll it out.
 			</p>
 			<div class="row g-2">
 				<div class="col-md-6">
 					<label class="form-label">Agent version</label>
-					<input class="form-control" v-model.trim="settings.agent_version" placeholder="off">
+					<VersionInput v-model="settings.agent_version" :latest="settings.latest_version" placeholder="off"/>
 					<div class="form-text">New installs: <code>{{settings.agent_repository}}</code></div>
 				</div>
 				<div class="col-md-6">
 					<label class="form-label">Relay version</label>
-					<input class="form-control" v-model.trim="settings.relay_version" placeholder="off">
+					<VersionInput v-model="settings.relay_version" :latest="settings.latest_version" placeholder="off"/>
 					<div class="form-text">New installs: <code>{{settings.relay_repository}}</code></div>
 				</div>
 			</div>

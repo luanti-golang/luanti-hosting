@@ -19,6 +19,19 @@ type UpdateSettings struct {
 	// installs use; installed agents and relays keep their own
 	AgentRepository string `json:"agent_repository"`
 	RelayRepository string `json:"relay_repository"`
+	// the manager's own version: CI builds the manager, agent and relay
+	// images from one commit under the same tags, so this tag exists for
+	// both and speaks the manager's protocol. Empty for a dev build.
+	// Read only, SetUpdateSettings ignores it.
+	LatestVersion string `json:"latest_version"`
+}
+
+// latestVersion is the manager's version if it can be an image tag.
+func (c *Core) latestVersion() string {
+	if c.version == "dev" || !agentapi.ValidUpdateVersion(c.version) {
+		return ""
+	}
+	return c.version
 }
 
 func validateUpdateVersion(what, v string) error {
@@ -42,6 +55,7 @@ func (c *Core) GetUpdateSettings() (*UpdateSettings, error) {
 		RelayVersion:    relay,
 		AgentRepository: agentapi.ImageRepository(c.cfg.AgentImage),
 		RelayRepository: agentapi.ImageRepository(c.cfg.RelayImage),
+		LatestVersion:   c.latestVersion(),
 	}, nil
 }
 

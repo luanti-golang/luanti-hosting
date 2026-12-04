@@ -298,6 +298,13 @@ files start at the global version.
 - **Order:** the manager first, then relays, then agents (see [Protocols](#protocols)). Updates follow
   version *names*: a moving tag like `latest` is not pulled again while it stays the same name, so
   use fixed tags or digests.
+- **Manager rollout:** every push to `master` publishes the images as `sha-<short>` (and `master`)
+  and CI commits the manager's new tag to the deployment repo, which deploys it. Releases (`v*`
+  tags) publish `X.Y.Z`, `X.Y` and `latest`; `latest` stays release-only, as new installs default to
+  it. Agents and relays are never rolled out this way, only through Admin → Updates. Because the
+  manager reaches production first and unannounced, CI fails a master push that raises
+  `MinProtocolVersion` or `MinRelayProtocolVersion` (`scripts/protocol-guard.sh`), unless one of its
+  commit messages contains `[protocol-break]`.
 
 ## Protocols
 

@@ -52,11 +52,13 @@ jobs:
       - run: go test ./... -p 1 -coverprofile=profile.cov
 
   image:
-    # every tested change builds the images; only a v* tag pushes them
+    # every tested change builds the images; a v* tag pushes them as a release
+    # (X.Y.Z, X.Y, latest), master as sha-<short> and master. latest stays
+    # release-only: AGENT_IMAGE and RELAY_IMAGE default to it for new installs.
     needs: test
     runs-on: ubuntu-latest
     env:
-      PUSH: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+      PUSH: ${{ github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/master') }}
     permissions:
       contents: read
       packages: write
@@ -80,6 +82,8 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+            type=raw,value=master,enable=${{ github.ref == 'refs/heads/master' }}
+            type=sha,prefix=sha-,format=short,enable=${{ github.ref == 'refs/heads/master' }},priority=300
       - uses: docker/build-push-action@v6
         with:
           context: .
@@ -90,3 +94,60 @@ jobs:
           build-args: VERSION=${{ steps.meta.outputs.version }}
           cache-from: type=gha,scope=${{ matrix.component }}
           cache-to: type=gha,mode=max,scope=${{ matrix.component }}
+
+  protocol-guard:
+    # master goes to production: no raised protocol minimum without a
+    # [protocol-break] in one of the pushed commit messages
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Protocol minimums
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if ! git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+            echo "previous master ${BEFORE} unknown (force push?), comparing with HEAD~1"
+            BEFORE=HEAD~1
+          fi
+          if git log --format=%B "${BEFORE}..HEAD" | grep -qF '[protocol-break]'; then
+            export ALLOW=1
+          fi
+          scripts/protocol-guard.sh "${BEFORE}" HEAD
+
+  deploy:
+    # master rolls the manager out to hosting.luanti.ch: the new image tag is
+    # committed to the deployment repo, whose push to main runs the deploy.
+    # Agents and relays are not touched, they follow Admin → Updates.
+    needs: [image, protocol-guard]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master' && github.repository == 'luanti-golang/luanti-hosting'
+    runs-on: ubuntu-latest
+    permissions: {}
+    concurrency: deploy-repo
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: luanti-ch/hosting.luanti.ch
+          ref: main
+          token: ${{ secrets.DEPLOY_REPO_TOKEN }}
+      - name: Bump the manager image
+        env:
+          TAG: sha-${{ github.sha }}
+        run: |
+          set -e
+          TAG="${TAG:0:11}" # sha- and the short sha, as docker/metadata-action tags it
+          sed -i -E "s|(ghcr\.io/luanti-golang/luanti-hosting-manager:)[^[:space:]\"']+|\1${TAG}|" docker-compose.yml
+          if git diff --quiet; then
+            echo "manager already at ${TAG}"
+            exit 0
+          fi
+          git diff
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "manager ${TAG}" -m "${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }}"
+          # retry once if the deployment repo moved meanwhile (e.g. a renovate merge)
+          git push || (git pull --rebase && git push)

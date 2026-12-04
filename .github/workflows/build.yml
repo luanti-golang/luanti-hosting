@@ -3,15 +3,16 @@ name: build
 on:
   push:
     branches: ["**"]
+    tags: ["v*"]
   pull_request:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+  cancel-in-progress: ${{ startsWith(github.ref, 'refs/heads/') && github.ref != 'refs/heads/master' }}
 
 jobs:
   test:
-    # branch pushes (master, dependabot, feature branches) test here; pull requests
+    # pushes (branches and v* tags) test here; pull requests
     # only for forks, a same-repo branch is already tested by its push
     if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
@@ -51,11 +52,11 @@ jobs:
       - run: go test ./... -p 1 -coverprofile=profile.cov
 
   image:
-    # every tested change builds the images; only master pushes them
+    # every tested change builds the images; only a v* tag pushes them
     needs: test
     runs-on: ubuntu-latest
     env:
-      PUSH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+      PUSH: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
     permissions:
       contents: read
       packages: write
@@ -76,8 +77,9 @@ jobs:
         with:
           images: ghcr.io/${{ github.repository_owner }}/luanti-hosting-${{ matrix.component }}
           tags: |
-            type=raw,value=latest
-            type=sha
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
       - uses: docker/build-push-action@v6
         with:
           context: .
@@ -85,6 +87,6 @@ jobs:
           push: ${{ env.PUSH == 'true' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          build-args: VERSION=${{ github.sha }}
+          build-args: VERSION=${{ steps.meta.outputs.version }}
           cache-from: type=gha,scope=${{ matrix.component }}
           cache-to: type=gha,mode=max,scope=${{ matrix.component }}

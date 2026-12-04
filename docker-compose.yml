@@ -38,8 +38,10 @@ services:
       COOKIE_SECURE: "false"
       WEBDEV: "true"
       DNS_PROVIDER: none
-      # set to .luanti.local for relays with HTTP routing (scripts/e2e-relay.sh)
-      SERVER_DOMAIN_SUFFIX: ${SERVER_DOMAIN_SUFFIX:-}
+      # agents dial relays at {name}.relay{suffix}: the relay named "dev" resolves
+      # to the relay service (network alias); without a suffix they would dial its
+      # PUBLIC_IPV4 (127.0.0.1), which is the agent's own container
+      SERVER_DOMAIN_SUFFIX: ${SERVER_DOMAIN_SUFFIX-.luanti.local}
     depends_on:
       postgres:
         condition: service_started

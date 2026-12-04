@@ -223,6 +223,67 @@ func TestRelay(t *testing.T) {
 	m.mu.Unlock()
 }
 
+// A relay whose container publishes only some ports reports routes on other
+// ports, and a desired tunnel port it does not publish, as errors.
+func TestRelayPublishedPorts(t *testing.T) {
+	published, unpublished := freeUDP(t), freeUDP(t)
+	tunnelPort := freeTCP(t)
+	m := &fakeManager{desired: agentapi.RelayDesiredState{
+		Revision:   1,
+		TunnelPort: tunnelPort,
+		Nodes:      []agentapi.RelayNode{{NodeID: "n1"}},
+		UDPRoutes: []agentapi.UDPRoute{
+			{ServerID: "s1", PublicPort: published, NodeID: "n1"},
+			{ServerID: "s2", PublicPort: unpublished, NodeID: "n1"},
+		},
+	}}
+	mgr := httptest.NewServer(m)
+	defer mgr.Close()
+	cfg := &relay.Config{
+		ManagerURL: mgr.URL, RelayID: "relay-1", RelayToken: "reg-token", DataDir: t.TempDir(),
+		TunnelPort:          tunnelPort,
+		PublishedTunnelPort: tunnelPort,
+		PublishedUDPPorts:   []int{published},
+		HTTPListen:          "127.0.0.1:" + strconv.Itoa(freeTCP(t)),
+		TraefikListen:       "127.0.0.1:" + strconv.Itoa(freeTCP(t)),
+		PollInterval:        20 * time.Millisecond,
+		HeartbeatInterval:   20 * time.Millisecond,
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error)
+	go func() { done <- relay.New(cfg, "1").Run(ctx) }()
+	defer func() {
+		cancel()
+		require.NoError(t, <-done)
+	}()
+
+	require.Eventually(t, func() bool { return m.lastReport() != nil }, 5*time.Second, 10*time.Millisecond)
+	rep := m.lastReport()
+	require.Len(t, rep.Routes, 2)
+	assert.Equal(t, agentapi.RouteStatus{ServerID: "s1", State: "OK"}, rep.Routes[0])
+	assert.Equal(t, "ERROR", rep.Routes[1].State)
+	assert.Contains(t, rep.Routes[1].Message, "not published")
+	// no listener on the unpublished port
+	c, err := net.ListenUDP("udp", &net.UDPAddr{Port: unpublished})
+	require.NoError(t, err)
+	c.Close()
+
+	// the manager moves the tunnel port: the published one stays open
+	m.mu.Lock()
+	m.desired.Revision, m.desired.TunnelPort = 2, freeTCP(t)
+	m.mu.Unlock()
+	require.Eventually(t, func() bool {
+		rep := m.lastReport()
+		return rep.RevisionApplied == 2
+	}, 5*time.Second, 10*time.Millisecond)
+	rep = m.lastReport()
+	assert.Equal(t, "ERROR", rep.Routes[0].State)
+	assert.Contains(t, rep.Routes[0].Message, "tunnel port")
+	tc, err := net.Dial("tcp", "127.0.0.1:"+strconv.Itoa(tunnelPort))
+	require.NoError(t, err)
+	tc.Close()
+}
+
 // runUntilHeartbeat runs a relay against m until its first heartbeat and
 // returns the registration and that heartbeat.
 func runUntilHeartbeat(t *testing.T, m *fakeManager, cfg *relay.Config) (agentapi.RelayRegisterRequest, agentapi.RelayHeartbeatRequest) {
@@ -343,6 +404,22 @@ func TestConfigFromEnv(t *testing.T) {
 		t.Setenv(k, "")
 	}
 	os.Unsetenv("TRAEFIK_CERTRESOLVER")
+
+	assert.Nil(t, cfg.PublishedUDPPorts)
+	assert.Zero(t, cfg.PublishedTunnelPort)
+	t.Setenv("PUBLISHED_UDP_PORTS", "30000-30002,30010")
+	t.Setenv("PUBLISHED_TUNNEL_PORT", "7400")
+	cfg, err = relay.ConfigFromEnv()
+	require.NoError(t, err)
+	assert.Equal(t, []int{30000, 30001, 30002, 30010}, cfg.PublishedUDPPorts)
+	assert.Equal(t, 7400, cfg.PublishedTunnelPort)
+	t.Setenv("PUBLISHED_UDP_PORTS", "30000-")
+	t.Setenv("PUBLISHED_TUNNEL_PORT", "x")
+	_, err = relay.ConfigFromEnv()
+	assert.ErrorContains(t, err, "PUBLISHED_UDP_PORTS")
+	assert.ErrorContains(t, err, "PUBLISHED_TUNNEL_PORT")
+	os.Unsetenv("PUBLISHED_UDP_PORTS")
+	t.Setenv("PUBLISHED_TUNNEL_PORT", "")
 
 	t.Setenv("IP_DISCOVERY", "false")
 	cfg, err = relay.ConfigFromEnv()

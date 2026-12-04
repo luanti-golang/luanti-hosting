@@ -53,6 +53,7 @@ func TestCreateRelayValidation(t *testing.T) {
 		{Name: "Upper", PortRangeStart: 40000, PortRangeEnd: 40009, TunnelPort: 7400},
 		{Name: "ok", PortRangeStart: 80, PortRangeEnd: 90, TunnelPort: 7400},
 		{Name: "ok", PortRangeStart: 40010, PortRangeEnd: 40000, TunnelPort: 7400},
+		{Name: "ok", PortRangeStart: 40000, PortRangeEnd: 40500, TunnelPort: 7400, ComposeOptions: core.ComposeOptions{ACMEEmail: "admin@example.org"}}, // 501 ports
 		{Name: "ok", PortRangeStart: 40000, PortRangeEnd: 40009, TunnelPort: 80},
 		{Name: "ok", PortRangeStart: 40000, PortRangeEnd: 40009, TunnelPort: 40005}, // inside the range
 		{Name: "ok", PortRangeStart: 40000, PortRangeEnd: 40009, TunnelPort: 7400},  // no acme email
@@ -69,6 +70,12 @@ func TestCreateRelayValidation(t *testing.T) {
 	assert.Equal(t, types.RelayStateCreated, r.State)
 	assert.Len(t, token, 64)
 	assert.NotContains(t, r.RegistrationTokenHash, token)
+
+	// 500 ports are fine on create
+	s := relaySettings("relay-500")
+	s.PortRangeStart, s.PortRangeEnd = 41000, 41499
+	_, _, err = e.c.CreateRelay(s, e.admin.ID)
+	require.NoError(t, err)
 
 	_, _, err = e.c.CreateRelay(relaySettings("relay-1"), e.admin.ID)
 	var ve *core.ValidationError
@@ -166,6 +173,7 @@ func TestRelayComposeExternalTraefik(t *testing.T) {
 		{ExternalTraefik: true, TraefikDynamicDir: "/d", TraefikEntrypoint: "a`b"},
 		{ExternalTraefik: true, TraefikDynamicDir: "/d", TraefikCertResolver: "le\n"},
 		{ExternalTraefik: true, TraefikDynamicDir: "/d", TraefikNetwork: "overlay"},
+		{ExternalTraefik: true, TraefikDynamicDir: "/d", TraefikNetwork: core.TraefikNetworkDocker},
 		{ExternalTraefik: true, TraefikDynamicDir: "/d", ACMEEmail: "not an email"},
 	} {
 		_, err := e.c.RelayCompose(r, token, opts)
@@ -176,6 +184,137 @@ func TestRelayComposeExternalTraefik(t *testing.T) {
 	// a rotation needs no email either
 	_, _, err = e.c.RotateRelayToken(r.ID, core.ComposeOptions{ExternalTraefik: true, TraefikDynamicDir: "/d"}, e.admin.ID)
 	require.NoError(t, err)
+}
+
+func TestRelayComposeDockerNetwork(t *testing.T) {
+	e := setupServerCore(t)
+	s := relaySettings("relay-1") // ports 40000-40009, tunnel 7400
+	s.ComposeOptions = core.ComposeOptions{
+		ExternalTraefik: true, TraefikDynamicDir: "/etc/traefik/dynamic",
+		TraefikNetwork: core.TraefikNetworkDocker, TraefikDockerNetwork: "proxy",
+	}
+	r, token, err := e.c.CreateRelay(s, e.admin.ID)
+	require.NoError(t, err)
+
+	type service struct {
+		NetworkMode string `yaml:"network_mode"`
+		Networks    map[string]struct {
+			Aliases []string `yaml:"aliases"`
+		} `yaml:"networks"`
+		Ports       []string          `yaml:"ports"`
+		Environment map[string]string `yaml:"environment"`
+	}
+	var doc struct {
+		Services map[string]service `yaml:"services"`
+		Networks map[string]struct {
+			External bool   `yaml:"external"`
+			Name     string `yaml:"name"`
+		} `yaml:"networks"`
+	}
+	parse := func(opts core.ComposeOptions) {
+		out, err := e.c.RelayCompose(r, token, opts)
+		require.NoError(t, err)
+		doc.Services, doc.Networks = nil, nil
+		require.NoError(t, yaml.Unmarshal([]byte(out), &doc), out)
+	}
+
+	// the whole port range by default
+	parse(s.ComposeOptions)
+	assert.NotContains(t, doc.Services, "traefik")
+	relay := doc.Services["relay"]
+	assert.Empty(t, relay.NetworkMode)
+	assert.Equal(t, []string{"luanti-relay-relay-1"}, relay.Networks["traefik"].Aliases)
+	assert.Equal(t, []string{"7400:7400/tcp", "7400:7400/udp", "40000-40009:40000-40009/udp"}, relay.Ports)
+	assert.True(t, doc.Networks["traefik"].External)
+	assert.Equal(t, "proxy", doc.Networks["traefik"].Name)
+	assert.Equal(t, map[string]string{
+		"MANAGER_URL": "https://hosting.example", "RELAY_ID": r.ID, "RELAY_TOKEN": token, "TUNNEL_PORT": "7400",
+		"TRAEFIK_FILE":          "/traefik-dynamic/luanti-relay-relay-1.yml",
+		"TRAEFIK_ENTRYPOINT":    "websecure",
+		"TRAEFIK_CERTRESOLVER":  "",
+		"HTTP_LISTEN":           ":7480",
+		"TRAEFIK_BACKEND_URL":   "http://luanti-relay-relay-1:7480",
+		"PUBLISHED_UDP_PORTS":   "40000-40009",
+		"PUBLISHED_TUNNEL_PORT": "7400",
+	}, relay.Environment)
+	assert.Equal(t, "none", doc.Services["updater"].NetworkMode)
+
+	// a list, merged into ranges
+	opts := s.ComposeOptions
+	opts.PublishedUDPPorts = "40005, 40000-40001,40002,40009"
+	parse(opts)
+	relay = doc.Services["relay"]
+	assert.Equal(t, []string{"7400:7400/tcp", "7400:7400/udp", "40000-40002:40000-40002/udp",
+		"40005:40005/udp", "40009:40009/udp"}, relay.Ports)
+	assert.Equal(t, "40000-40002,40005,40009", relay.Environment["PUBLISHED_UDP_PORTS"])
+
+	for _, bad := range []core.ComposeOptions{
+		{TraefikDockerNetwork: ""},
+		{TraefikDockerNetwork: "-proxy"},
+		{TraefikDockerNetwork: "proxy\n  evil: yes"},
+		{TraefikDockerNetwork: "proxy", PublishedUDPPorts: "39999"},
+		{TraefikDockerNetwork: "proxy", PublishedUDPPorts: "40000-40010"},
+		{TraefikDockerNetwork: "proxy", PublishedUDPPorts: "40000:40001"},
+		{TraefikDockerNetwork: "proxy", PublishedUDPPorts: " , "},
+	} {
+		bad.ExternalTraefik, bad.TraefikDynamicDir, bad.TraefikNetwork = true, "/d", core.TraefikNetworkDocker
+		_, err := e.c.RelayCompose(r, token, bad)
+		var ve *core.ValidationError
+		assert.ErrorAs(t, err, &ve, "%+v", bad)
+	}
+
+	// the whole range by default, up to the 500 ports a range may have
+	wide := relaySettings("relay-2")
+	wide.PortRangeStart, wide.PortRangeEnd = 30000, 30499
+	wide.ComposeOptions = s.ComposeOptions
+	r2, token2, err := e.c.CreateRelay(wide, e.admin.ID)
+	require.NoError(t, err)
+	out, err := e.c.RelayCompose(r2, token2, wide.ComposeOptions)
+	require.NoError(t, err)
+	assert.Contains(t, out, `"30000-30499:30000-30499/udp"`)
+
+	// a relay from before the cap, with a wider range, publishes at most 500 ports
+	require.NoError(t, e.repos.RelayRepo.UpdateColumns(r2.ID, map[string]any{"port_range_end": 30999}))
+	r2.PortRangeEnd = 30999
+	_, err = e.c.RelayCompose(r2, token2, wide.ComposeOptions)
+	var ve *core.ValidationError
+	assert.ErrorAs(t, err, &ve)
+	wide.PublishedUDPPorts = "30500-30999"
+	out, err = e.c.RelayCompose(r2, token2, wide.ComposeOptions)
+	require.NoError(t, err)
+	assert.Contains(t, out, `"30500-30999:30500-30999/udp"`)
+	wide.PublishedUDPPorts = "30499-30999"
+	_, err = e.c.RelayCompose(r2, token2, wide.ComposeOptions)
+	assert.ErrorAs(t, err, &ve)
+
+	// rotation checks against the stored range
+	_, _, err = e.c.RotateRelayToken(r.ID, core.ComposeOptions{ExternalTraefik: true, TraefikDynamicDir: "/d",
+		TraefikNetwork: core.TraefikNetworkDocker, TraefikDockerNetwork: "proxy", PublishedUDPPorts: "40010"}, e.admin.ID)
+	assert.ErrorAs(t, err, &ve)
+}
+
+func TestUpdateRelayPortCap(t *testing.T) {
+	e := setupServerCore(t)
+	r, _, err := e.c.CreateRelay(relaySettings("relay-1"), e.admin.ID)
+	require.NoError(t, err)
+	update := func(start, end int) error {
+		s := relaySettings("relay-1")
+		s.PortRangeStart, s.PortRangeEnd = start, end
+		_, err := e.c.UpdateRelay(r.ID, s, e.admin.ID)
+		return err
+	}
+	var ve *core.ValidationError
+	require.NoError(t, update(40000, 40499))
+	assert.ErrorAs(t, update(40000, 40500), &ve)
+
+	// a relay from before the cap keeps its wider range and may shrink it
+	require.NoError(t, e.repos.RelayRepo.UpdateColumns(r.ID, map[string]any{"port_range_start": 30000, "port_range_end": 30999}))
+	require.NoError(t, update(30000, 30999))
+	require.NoError(t, update(30000, 30899))
+	assert.ErrorAs(t, update(30000, 30950), &ve, "grows")
+	assert.ErrorAs(t, update(29999, 30800), &ve, "moves")
+	require.NoError(t, update(30000, 30499))
+	assert.ErrorAs(t, update(30000, 30501), &ve, "back above the cap")
 }
 
 func TestRelayRegistrationAndHeartbeat(t *testing.T) {

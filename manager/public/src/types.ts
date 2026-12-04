@@ -197,7 +197,10 @@ export interface ComposeOptions {
 	traefik_dynamic_dir?: string; // the directory its file provider watches
 	traefik_entrypoint?: string; // empty: websecure
 	traefik_certresolver?: string; // empty: no resolver
-	traefik_network?: "host" | "bridge";
+	// where that Traefik runs; docker puts the relay on its docker network
+	traefik_network?: "host" | "bridge" | "docker";
+	traefik_docker_network?: string; // that Traefik's docker network, for docker
+	published_udp_ports?: string; // e.g. "30000-30019,30100", for docker; empty: the whole port range
 }
 
 export interface RelaySettings extends ComposeOptions {

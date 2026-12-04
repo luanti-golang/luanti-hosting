@@ -105,6 +105,7 @@ func (r *Relay) Run(ctx context.Context) error {
 		r.udp.FromAgent(nodeID, serverID, session, payload)
 	})
 	r.udp = udp.New(r.tunnel)
+	r.udp.SetPublished(r.cfg.PublishedUDPPorts)
 	r.proxy = httpproxy.New(r.tunnel)
 	defer func() {
 		for _, s := range r.httpServers {
@@ -279,7 +280,17 @@ func (r *Relay) apply(ds *agentapi.RelayDesiredState) *agentapi.RelayStatusRepor
 	if port == 0 {
 		port = r.cfg.TunnelPort
 	}
+	// a tunnel port the container does not publish cannot be reached: keep
+	// the published one open and report the difference on every route
+	var tunnelErr error
+	if pub := r.cfg.PublishedTunnelPort; pub != 0 && port != pub {
+		tunnelErr = fmt.Errorf("tunnel port %d is not published by the relay's compose file (it publishes %d)", port, pub)
+		port = pub
+	}
 	r.ensureTunnel(port)
+	if tunnelErr == nil {
+		tunnelErr = r.tunnelErr
+	}
 	r.tunnel.SetNodes(ds.Nodes)
 	routes := r.udp.Apply(ds.UDPRoutes)
 	r.proxy.SetRoutes(ds.HTTPRoutes)
@@ -300,8 +311,8 @@ func (r *Relay) apply(ds *agentapi.RelayDesiredState) *agentapi.RelayStatusRepor
 	for i := range routes {
 		rt := &routes[i]
 		switch {
-		case r.tunnelErr != nil:
-			rt.State, rt.Message = "ERROR", r.tunnelErr.Error()
+		case tunnelErr != nil:
+			rt.State, rt.Message = "ERROR", tunnelErr.Error()
 		case rt.State == "OK" && hasHTTP[rt.ServerID] && r.httpErr != nil:
 			rt.State, rt.Message = "ERROR", r.httpErr.Error()
 		case rt.State == "OK" && hasHTTP[rt.ServerID] && r.traefikErr != nil:

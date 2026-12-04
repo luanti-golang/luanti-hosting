@@ -149,7 +149,7 @@ onMounted(async () => {
 						<RelayForm v-model="edit" :create="false" :latest="latest_version"/>
 						<hr>
 						<p class="form-text mt-0">For the compose file of a new token, only used when rotating it:</p>
-						<RelayComposeOptions v-model="compose_opts"/>
+						<RelayComposeOptions v-model="compose_opts" :range="[relay.port_range_start, relay.port_range_end]"/>
 					</div>
 					<div class="card-footer d-flex align-items-center justify-content-end gap-2">
 						<span class="text-success" v-if="saved"><i class="fa fa-check"></i> Saved</span>

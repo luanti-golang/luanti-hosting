@@ -144,6 +144,35 @@ func TestForwarderPortTaken(t *testing.T) {
 	assert.Equal(t, "OK", st[0].State)
 }
 
+func TestForwarderPublished(t *testing.T) {
+	c1, err := net.ListenUDP("udp", &net.UDPAddr{})
+	require.NoError(t, err)
+	p1 := c1.LocalAddr().(*net.UDPAddr).Port
+	c1.Close()
+
+	f := udp.New(&fakeSender{})
+	defer f.Close()
+	f.SetPublished([]int{p1 + 1})
+	routes := []agentapi.UDPRoute{{ServerID: "s1", PublicPort: p1, NodeID: "n1"}}
+	st := f.Apply(routes)
+	require.Len(t, st, 1)
+	assert.Equal(t, "ERROR", st[0].State)
+	assert.Contains(t, st[0].Message, "not published")
+	// no listener took the port
+	c, err := net.ListenUDP("udp", &net.UDPAddr{Port: p1})
+	require.NoError(t, err)
+	c.Close()
+
+	f.SetPublished([]int{p1})
+	assert.Equal(t, "OK", f.Apply(routes)[0].State)
+	// a port that stops being published loses its listener
+	f.SetPublished([]int{})
+	assert.Equal(t, "ERROR", f.Apply(routes)[0].State)
+	c, err = net.ListenUDP("udp", &net.UDPAddr{Port: p1})
+	require.NoError(t, err)
+	c.Close()
+}
+
 func TestSessionExpiry(t *testing.T) {
 	send := &fakeSender{}
 	f := udp.New(send)

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/luanti-hosting/luanti-hosting/portlist"
 	"github.com/luanti-hosting/luanti-hosting/relay/traefik"
 )
 
@@ -28,6 +29,13 @@ type Config struct {
 	// TunnelPort is the endpoint the relay opens at start; the desired state's
 	// tunnel_port takes over once it arrives.
 	TunnelPort int
+	// PublishedUDPPorts, when not nil, are the only game ports reachable from
+	// outside: a relay on a docker network publishes ports instead of using
+	// the host network. A route on another port is an error.
+	PublishedUDPPorts []int
+	// PublishedTunnelPort, when not 0, is the only tunnel port reachable from
+	// outside; another one in the desired state is an error.
+	PublishedTunnelPort int
 	// HTTPListen is the plain HTTP listener Traefik forwards to.
 	HTTPListen string
 	// TraefikListen serves Traefik's dynamic configuration.
@@ -78,6 +86,20 @@ func ConfigFromEnv() (*Config, error) {
 			errs = append(errs, errors.New("TUNNEL_PORT must be a port number"))
 		}
 		cfg.TunnelPort = p
+	}
+	if v, ok := os.LookupEnv("PUBLISHED_UDP_PORTS"); ok {
+		ports, err := portlist.Parse(v, 0)
+		if err != nil {
+			errs = append(errs, errors.New("PUBLISHED_UDP_PORTS: "+err.Error()))
+		}
+		cfg.PublishedUDPPorts = append([]int{}, ports...) // set but empty: nothing published
+	}
+	if v := os.Getenv("PUBLISHED_TUNNEL_PORT"); v != "" {
+		p, err := strconv.Atoi(v)
+		if err != nil || p < 1 || p > 65535 {
+			errs = append(errs, errors.New("PUBLISHED_TUNNEL_PORT must be a port number"))
+		}
+		cfg.PublishedTunnelPort = p
 	}
 	if v := os.Getenv("IP_DISCOVERY"); v != "" {
 		b, err := strconv.ParseBool(v)

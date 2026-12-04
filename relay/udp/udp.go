@@ -35,6 +35,7 @@ type Forwarder struct {
 
 	mu        sync.Mutex
 	listeners map[int]*listener // by public port
+	published map[int]bool      // nil: every port is reachable
 	sessions  map[uint32]*session
 	nextID    uint32
 	closed    bool
@@ -80,6 +81,22 @@ func (f *Forwarder) SetSessionTTL(d time.Duration) {
 	f.mu.Unlock()
 }
 
+// SetPublished limits the ports that are reachable from outside, for a relay
+// whose container publishes only these: a route on another port is an error
+// and gets no listener. nil lifts the limit.
+func (f *Forwarder) SetPublished(ports []int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if ports == nil {
+		f.published = nil
+		return
+	}
+	f.published = make(map[int]bool, len(ports))
+	for _, p := range ports {
+		f.published[p] = true
+	}
+}
+
 // Apply opens a listener for every route and closes those of routes that are
 // gone. A port that could not be bound is tried again on the next Apply.
 // It returns the state of every route.
@@ -96,7 +113,7 @@ func (f *Forwarder) Apply(routes []agentapi.UDPRoute) []agentapi.RouteStatus {
 	}
 	for port, l := range f.listeners {
 		r, ok := want[port]
-		if ok && l.route.Load().ServerID == r.ServerID {
+		if ok && l.route.Load().ServerID == r.ServerID && f.isPublished(port) {
 			continue
 		}
 		// gone, or the port now belongs to another server
@@ -106,6 +123,11 @@ func (f *Forwarder) Apply(routes []agentapi.UDPRoute) []agentapi.RouteStatus {
 
 	status := make([]agentapi.RouteStatus, 0, len(routes))
 	for _, r := range routes {
+		if !f.isPublished(r.PublicPort) {
+			status = append(status, agentapi.RouteStatus{ServerID: r.ServerID, State: "ERROR",
+				Message: "udp port " + strconv.Itoa(r.PublicPort) + " is not published by the relay's compose file"})
+			continue
+		}
 		l := f.listeners[r.PublicPort]
 		if l == nil {
 			l = &listener{port: r.PublicPort, byAddr: map[netip.AddrPort]*session{}}
@@ -133,6 +155,10 @@ func (f *Forwarder) Apply(routes []agentapi.UDPRoute) []agentapi.RouteStatus {
 	}
 	slices.SortFunc(status, func(a, b agentapi.RouteStatus) int { return strings.Compare(a.ServerID, b.ServerID) })
 	return status
+}
+
+func (f *Forwarder) isPublished(port int) bool {
+	return f.published == nil || f.published[port]
 }
 
 func (f *Forwarder) closeListenerLocked(l *listener) {

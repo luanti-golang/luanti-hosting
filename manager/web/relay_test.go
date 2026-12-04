@@ -209,6 +209,12 @@ func TestRelayLifecycleOverHTTP(t *testing.T) {
 	}, &rotated))
 	assert.NotContains(t, rotated.Compose, "traefik:v3")
 	assert.Contains(t, rotated.Compose, `TRAEFIK_BACKEND_URL: "http://host.docker.internal:7480"`)
+	require.Equal(t, 200, admin.do("POST", "/api/admin/relays/"+relayID+"/rotate-token", map[string]any{
+		"external_traefik": true, "traefik_dynamic_dir": "/etc/traefik/dynamic", "traefik_network": "docker",
+		"traefik_docker_network": "proxy", "published_udp_ports": "40000",
+	}, &rotated))
+	assert.Contains(t, rotated.Compose, `PUBLISHED_UDP_PORTS: "40000"`)
+	assert.Contains(t, rotated.Compose, `name: "proxy"`)
 }
 
 func TestRelayWhoami(t *testing.T) {

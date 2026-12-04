@@ -12,6 +12,7 @@ import (
 	"github.com/luanti-hosting/luanti-hosting/agentapi"
 	"github.com/luanti-hosting/luanti-hosting/manager/db"
 	"github.com/luanti-hosting/luanti-hosting/manager/types"
+	"github.com/luanti-hosting/luanti-hosting/portlist"
 	"github.com/sirupsen/logrus"
 )
 
@@ -38,11 +39,24 @@ type RelaySettings struct {
 	RelayVersionOverride string `json:"relay_version_override"`
 }
 
-// Traefik network modes for ComposeOptions.TraefikNetwork.
+// Traefik network modes for ComposeOptions.TraefikNetwork. With docker, the
+// relay itself joins the existing Traefik's docker network and publishes its
+// ports instead of using the host network.
 const (
 	TraefikNetworkHost   = "host"
 	TraefikNetworkBridge = "bridge"
+	TraefikNetworkDocker = "docker"
 )
+
+// MaxRelayPorts caps a relay's port range, and so the game ports a relay on a
+// docker network publishes: every published port costs NAT rules and possibly
+// a docker-proxy process. A relay created before the cap with a wider range
+// keeps it, and may shrink it, but not grow or move it; on a docker network it
+// still publishes at most MaxRelayPorts.
+const MaxRelayPorts = 500
+
+// relayHTTPPort is the relay's HTTP listener port for an external Traefik.
+const relayHTTPPort = "7480"
 
 // Where the relay listens and an external Traefik on a docker bridge network
 // reaches it: the default docker0 gateway, which host.docker.internal resolves
@@ -68,14 +82,25 @@ type ComposeOptions struct {
 	// certificate it already has (e.g. a wildcard).
 	TraefikCertResolver string `json:"traefik_certresolver"`
 	// TraefikNetwork is where that Traefik runs: host (default), reaching the
-	// relay on loopback, or a docker bridge network.
+	// relay on loopback; a docker bridge network, reaching the relay on the
+	// host through the docker0 gateway; or docker, with the relay on that
+	// Traefik's docker network.
 	TraefikNetwork string `json:"traefik_network"`
+	// TraefikDockerNetwork names the existing Traefik's docker network, for
+	// TraefikNetwork docker.
+	TraefikDockerNetwork string `json:"traefik_docker_network"`
+	// PublishedUDPPorts are the game ports the relay publishes on a docker
+	// network, e.g. "30000-30019,30100"; empty means the relay's whole port
+	// range. All within the port range, at most MaxRelayPorts.
+	PublishedUDPPorts string `json:"published_udp_ports"`
 }
 
 var (
 	emailLike       = regexp.MustCompile(`^[^\s@"']+@[^\s@"']+$`)
 	traefikNameLike = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 	hostPathLike    = regexp.MustCompile(`^/[A-Za-z0-9._/-]*$`)
+	// docker's rule for network names
+	dockerNetworkLike = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
 )
 
 func (c *Core) validateRelaySettings(s *RelaySettings) error {
@@ -99,8 +124,9 @@ func (c *Core) validateRelaySettings(s *RelaySettings) error {
 
 // composeOptions checks the options and fills in the defaults: the manager's
 // ACME email, without which the bundled Traefik cannot get certificates for
-// mtui, and the external Traefik's entrypoint and network.
-func (c *Core) composeOptions(o ComposeOptions) (ComposeOptions, error) {
+// mtui, the external Traefik's entrypoint and network, and the published UDP
+// ports, which must lie in the relay's port range portStart-portEnd.
+func (c *Core) composeOptions(o ComposeOptions, portStart, portEnd int) (ComposeOptions, error) {
 	if o.ACMEEmail != "" && !emailLike.MatchString(o.ACMEEmail) {
 		return o, invalid("acme email is not a valid address")
 	}
@@ -129,10 +155,30 @@ func (c *Core) composeOptions(o ComposeOptions) (ComposeOptions, error) {
 	switch o.TraefikNetwork {
 	case "":
 		o.TraefikNetwork = TraefikNetworkHost
-	case TraefikNetworkHost, TraefikNetworkBridge:
+	case TraefikNetworkHost, TraefikNetworkBridge, TraefikNetworkDocker:
 	default:
-		return o, invalid("traefik network must be host or bridge")
+		return o, invalid("traefik network must be host, bridge or docker")
 	}
+	if o.TraefikNetwork != TraefikNetworkDocker {
+		return o, nil
+	}
+	if !dockerNetworkLike.MatchString(o.TraefikDockerNetwork) {
+		return o, invalid("traefik docker network is not a valid docker network name")
+	}
+	if strings.TrimSpace(o.PublishedUDPPorts) == "" {
+		o.PublishedUDPPorts = fmt.Sprintf("%d-%d", portStart, portEnd)
+	}
+	ports, err := portlist.Parse(o.PublishedUDPPorts, MaxRelayPorts)
+	if err != nil {
+		return o, invalid("published udp ports: %v", err)
+	}
+	if len(ports) == 0 {
+		return o, invalid("published udp ports must name at least one port")
+	}
+	if ports[0] < portStart || ports[len(ports)-1] > portEnd {
+		return o, invalid("published udp ports must lie within the port range %d-%d", portStart, portEnd)
+	}
+	o.PublishedUDPPorts = portlist.Format(ports)
 	return o, nil
 }
 
@@ -142,7 +188,10 @@ func (c *Core) CreateRelay(s *RelaySettings, adminID string) (*types.Relay, stri
 	if err := c.validateRelaySettings(s); err != nil {
 		return nil, "", err
 	}
-	if _, err := c.composeOptions(s.ComposeOptions); err != nil {
+	if s.PortRangeEnd-s.PortRangeStart+1 > MaxRelayPorts {
+		return nil, "", invalid("the port range must not span more than %d ports", MaxRelayPorts)
+	}
+	if _, err := c.composeOptions(s.ComposeOptions, s.PortRangeStart, s.PortRangeEnd); err != nil {
 		return nil, "", err
 	}
 	existing, err := c.repos.RelayRepo.GetByName(s.Name)
@@ -197,6 +246,10 @@ func (c *Core) UpdateRelay(id string, s *RelaySettings, adminID string) (*types.
 		// the lock keeps relay ports from being allocated outside the new range meanwhile
 		if r, err = tx.RelayRepo.LockByID(id); err != nil || r == nil {
 			return errOr(err, ErrNotFound)
+		}
+		if s.PortRangeEnd-s.PortRangeStart+1 > MaxRelayPorts &&
+			(s.PortRangeStart < r.PortRangeStart || s.PortRangeEnd > r.PortRangeEnd) {
+			return invalid("the port range must not span more than %d ports; a wider existing range may only shrink", MaxRelayPorts)
 		}
 		ports, err := tx.ServerRepo.UsedPorts(id)
 		if err != nil {
@@ -272,7 +325,7 @@ func (c *Core) RotateRelayToken(id string, opts ComposeOptions, adminID string) 
 	if r == nil {
 		return nil, "", ErrNotFound
 	}
-	if _, err = c.composeOptions(opts); err != nil {
+	if _, err = c.composeOptions(opts, r.PortRangeStart, r.PortRangeEnd); err != nil {
 		return nil, "", err
 	}
 	token := newToken()
@@ -352,21 +405,34 @@ func (c *Core) DeleteRelay(id, adminID string) error {
 // for mtui. The registration token is the one-time token from CreateRelay or
 // RotateRelayToken.
 func (c *Core) RelayCompose(r *types.Relay, registrationToken string, opts ComposeOptions) (string, error) {
-	opts, err := c.composeOptions(opts)
+	opts, err := c.composeOptions(opts, r.PortRangeStart, r.PortRangeEnd)
 	if err != nil {
 		return "", err
 	}
 	q := yamlString
 	image := c.installImage(c.cfg.RelayImage, db.SettingRelayVersion)
+	docker := opts.ExternalTraefik && opts.TraefikNetwork == TraefikNetworkDocker
+	// on the existing Traefik's docker network, under a name unique there
+	alias := "luanti-relay-" + r.Name
+	tunnelPort := strconv.Itoa(r.TunnelPort)
 	var b strings.Builder
 	if opts.ExternalTraefik {
 		fmt.Fprintf(&b, "# The relay writes its routers to %s, for the Traefik already on this host:\n", opts.TraefikDynamicDir)
 		fmt.Fprintf(&b, "#   --providers.file.directory=<that directory, as Traefik sees it> --providers.file.watch=true\n")
-		if opts.TraefikNetwork == TraefikNetworkBridge {
+		switch opts.TraefikNetwork {
+		case TraefikNetworkBridge:
 			fmt.Fprintf(&b, "# On a docker bridge network, that Traefik reaches the relay at %s and needs\n", bridgeBackendURL)
 			fmt.Fprintf(&b, "#   extra_hosts: [\"host.docker.internal:host-gateway\"]\n")
+			fmt.Fprintf(&b, "# Port %s must not be reachable from the internet.\n", relayHTTPPort)
+		case TraefikNetworkDocker:
+			fmt.Fprintf(&b, "# The relay joins Traefik's docker network %q as %s and publishes its ports.\n", opts.TraefikDockerNetwork, alias)
+			fmt.Fprintf(&b, "# That network must not be internal: the relay needs outbound access to the manager.\n")
+			fmt.Fprintf(&b, "# Every container on it can reach the relay's plain HTTP port %s.\n", relayHTTPPort)
+			fmt.Fprintf(&b, "# Only the UDP ports %s are published: servers on other ports of the range,\n", opts.PublishedUDPPorts)
+			fmt.Fprintf(&b, "# or a changed tunnel port, show an error until this file is generated again.\n")
+		default:
+			fmt.Fprintf(&b, "# Port %s must not be reachable from the internet.\n", relayHTTPPort)
 		}
-		fmt.Fprintf(&b, "# Port %s must not be reachable from the internet.\n", strings.SplitN(bridgeHTTPListen, ":", 2)[1])
 	}
 	volumes := []string{"/data/relay:/data/relay"}
 	if opts.ExternalTraefik {
@@ -375,21 +441,43 @@ func (c *Core) RelayCompose(r *types.Relay, registrationToken string, opts Compo
 	fmt.Fprintf(&b, "services:\n")
 	fmt.Fprintf(&b, "  relay:\n")
 	fmt.Fprintf(&b, "    image: %s\n", q(image))
-	fmt.Fprintf(&b, "    network_mode: host\n")
+	if docker {
+		ports := []string{tunnelPort + ":" + tunnelPort + "/tcp", tunnelPort + ":" + tunnelPort + "/udp"}
+		udpPorts, _ := portlist.Parse(opts.PublishedUDPPorts, 0)
+		for _, pr := range portlist.Ranges(udpPorts) {
+			ports = append(ports, pr.String()+":"+pr.String()+"/udp")
+		}
+		fmt.Fprintf(&b, "    networks:\n")
+		fmt.Fprintf(&b, "      traefik:\n")
+		fmt.Fprintf(&b, "        aliases: %s\n", yamlList([]string{alias}))
+		fmt.Fprintf(&b, "    ports:\n")
+		for _, p := range ports {
+			fmt.Fprintf(&b, "      - %s\n", q(p))
+		}
+	} else {
+		fmt.Fprintf(&b, "    network_mode: host\n")
+	}
 	fmt.Fprintf(&b, "    restart: unless-stopped\n")
 	fmt.Fprintf(&b, "    volumes: %s\n", yamlList(volumes))
 	fmt.Fprintf(&b, "    environment:\n")
 	fmt.Fprintf(&b, "      MANAGER_URL: %s\n", q(c.cfg.BaseURL))
 	fmt.Fprintf(&b, "      RELAY_ID: %s\n", q(r.ID))
 	fmt.Fprintf(&b, "      RELAY_TOKEN: %s\n", q(registrationToken))
-	fmt.Fprintf(&b, "      TUNNEL_PORT: %s\n", q(strconv.Itoa(r.TunnelPort)))
+	fmt.Fprintf(&b, "      TUNNEL_PORT: %s\n", q(tunnelPort))
 	if opts.ExternalTraefik {
-		fmt.Fprintf(&b, "      TRAEFIK_FILE: %s\n", q("/traefik-dynamic/luanti-relay-"+r.Name+".yml"))
+		fmt.Fprintf(&b, "      TRAEFIK_FILE: %s\n", q("/traefik-dynamic/"+alias+".yml"))
 		fmt.Fprintf(&b, "      TRAEFIK_ENTRYPOINT: %s\n", q(opts.TraefikEntrypoint))
 		fmt.Fprintf(&b, "      TRAEFIK_CERTRESOLVER: %s\n", q(opts.TraefikCertResolver))
-		if opts.TraefikNetwork == TraefikNetworkBridge {
+		switch opts.TraefikNetwork {
+		case TraefikNetworkBridge:
 			fmt.Fprintf(&b, "      HTTP_LISTEN: %s\n", q(bridgeHTTPListen))
 			fmt.Fprintf(&b, "      TRAEFIK_BACKEND_URL: %s\n", q(bridgeBackendURL))
+		case TraefikNetworkDocker:
+			// not published: only Traefik's network reaches it
+			fmt.Fprintf(&b, "      HTTP_LISTEN: %s\n", q(":"+relayHTTPPort))
+			fmt.Fprintf(&b, "      TRAEFIK_BACKEND_URL: %s\n", q("http://"+alias+":"+relayHTTPPort))
+			fmt.Fprintf(&b, "      PUBLISHED_UDP_PORTS: %s\n", q(opts.PublishedUDPPorts))
+			fmt.Fprintf(&b, "      PUBLISHED_TUNNEL_PORT: %s\n", q(tunnelPort))
 		}
 	}
 	// the updater replaces the relay container when the manager names a new
@@ -401,6 +489,12 @@ func (c *Core) RelayCompose(r *types.Relay, registrationToken string, opts Compo
 	fmt.Fprintf(&b, "    command: [\"updater\"]\n")
 	fmt.Fprintf(&b, "    network_mode: none\n")
 	fmt.Fprintf(&b, "    volumes: [\"/var/run/docker.sock:/var/run/docker.sock\", \"/data/relay:/data/relay\"]\n")
+	if docker {
+		fmt.Fprintf(&b, "networks:\n")
+		fmt.Fprintf(&b, "  traefik:\n")
+		fmt.Fprintf(&b, "    external: true\n")
+		fmt.Fprintf(&b, "    name: %s\n", q(opts.TraefikDockerNetwork))
+	}
 	if opts.ExternalTraefik {
 		return b.String(), nil
 	}

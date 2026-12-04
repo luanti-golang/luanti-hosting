@@ -9,5 +9,7 @@ export function new_compose_options(): ComposeOptions {
 		traefik_entrypoint: "websecure",
 		traefik_certresolver: "",
 		traefik_network: "host",
+		traefik_docker_network: "",
+		published_udp_ports: "",
 	};
 }

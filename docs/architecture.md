@@ -168,7 +168,8 @@ sidecar. The manager generates the compose file when an admin creates a relay; i
 relay's credentials, Traefik's static config (entrypoints, HTTP→HTTPS redirect, ACME HTTP challenge,
 HTTP provider) and the updater.
 
-**Public ports:** `UDP {port_range}` (game traffic), `TCP+UDP 7400` (tunnel), `TCP 80/443`
+**Public ports:** `UDP {port_range}` (game traffic; at most 500 ports, a relay from before
+that cap keeps its wider range and may only shrink it), `TCP+UDP 7400` (tunnel), `TCP 80/443`
 (Traefik). Internal only: the HTTP proxy on `127.0.0.1:7480` and the Traefik provider on
 `127.0.0.1:7481`.
 
@@ -186,7 +187,9 @@ HTTP provider) and the updater.
   per server, rule `Host({fqdn})`, entrypoint `websecure`, the ACME resolver, the relay's HTTP
   listener as service. Traefik obtains and renews the certificates.
 - **An existing Traefik** (one that already owns ports 80/443) can take the bundled one's place, see
-  [Relay behind an existing Traefik](#relay-behind-an-existing-traefik).
+  [Relay behind an existing Traefik](#relay-behind-an-existing-traefik). With a Traefik in docker,
+  the relay can also join its docker network and publish its ports, see
+  [Relay on Traefik's docker network](#relay-on-traefiks-docker-network).
 - **Status:** per node whether the tunnel is connected, since when, and bytes transferred; per route
   OK or `ERROR(msg)` (e.g. a port already taken on the host).
 - **Updater** (`relay updater`, the same image): the relay faces the internet, so it gets no docker
@@ -214,7 +217,7 @@ HTTP listener.
 
 The manager generates this setup when "Use a Traefik already running on the relay host" is
 checked on create or token rotation (`external_traefik` with `traefik_dynamic_dir`,
-`traefik_entrypoint`, `traefik_certresolver` and `traefik_network` = host|bridge in the request; like
+`traefik_entrypoint`, `traefik_certresolver` and `traefik_network` = host|bridge|docker in the request; like
 `acme_email`, they only shape the compose file and are not stored). It leaves the `traefik` service
 out, needs no ACME email and changes the relay like this:
 
@@ -238,6 +241,49 @@ replaces it. The HTTP listener must not be reachable from the internet: it serve
 and passes on the `X-Forwarded-*` headers it receives. Bind it to loopback or the bridge address,
 never to `0.0.0.0` without a firewall. The relay keeps serving the HTTP provider endpoint on
 `TRAEFIK_LISTEN`, which is unused in this setup.
+
+### Relay on Traefik's docker network
+
+With `traefik_network` = `docker`, the relay leaves the host network and joins the existing
+Traefik's docker network (`traefik_docker_network`, declared `external`) under the alias
+`luanti-relay-{name}`. Traefik reaches it by that name. The relay publishes the tunnel port (TCP and
+UDP) and the game ports in `published_udp_ports`. That is a list such as `30000-30019,30100`, by
+default the whole port range, all within the range. The range's cap of 500 ports keeps the cost of
+publishing (NAT rules and possibly a docker-proxy process per port) bounded; a relay from before the
+cap still publishes at most 500. The manager checks the list and writes it in compact form:
+
+```yaml
+  relay:
+    # ... as generated, without network_mode
+    networks:
+      traefik:
+        aliases: ["luanti-relay-{name}"]
+    ports: ["7400:7400/tcp", "7400:7400/udp", "30000-30019:30000-30019/udp"]
+    environment:
+      # ... as generated, with TRAEFIK_FILE, TRAEFIK_ENTRYPOINT and TRAEFIK_CERTRESOLVER
+      HTTP_LISTEN: ":7480"                                 # not published
+      TRAEFIK_BACKEND_URL: http://luanti-relay-{name}:7480
+      PUBLISHED_UDP_PORTS: 30000-30019
+      PUBLISHED_TUNNEL_PORT: "7400"
+networks:
+  traefik:
+    external: true
+    name: proxy
+```
+
+The compose options are not stored, so the manager still assigns ports from the whole range and
+the range or tunnel port can change after the file was generated. The relay checks this itself:
+it opens no listener for a route outside `PUBLISHED_UDP_PORTS` and reports the route as `ERROR`
+("not published by the relay's compose file"). When the desired tunnel port differs from
+`PUBLISHED_TUNNEL_PORT`, it keeps the published port open and reports every route as `ERROR`. A
+token rotation with the new options produces a matching file.
+
+- The network must not be `internal`: the relay needs outbound access to the manager.
+- Every container on that network can reach the plain HTTP listener on port 7480 (see above).
+- External IPv4 traffic reaches published ports through docker's DNAT and keeps the player's
+  source address. On a network without IPv6, the IPv6 discovery finds nothing and the relay gets
+  no AAAA record.
+- The updater keeps the port bindings and network aliases when it replaces the relay container.
 
 ## Tunnel
 

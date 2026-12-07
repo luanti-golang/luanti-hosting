@@ -11,11 +11,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/luanti-hosting/luanti-hosting/agent/tunnel"
 	"github.com/luanti-hosting/luanti-hosting/agentapi"
 	"github.com/luanti-hosting/luanti-hosting/relay/httpproxy"
 	relaytunnel "github.com/luanti-hosting/luanti-hosting/relay/tunnel"
 	"github.com/luanti-hosting/luanti-hosting/relay/udp"
+	"github.com/luanti-hosting/luanti-hosting/relayclient/tunnel"
 	"github.com/luanti-hosting/luanti-hosting/tunnelproto"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -344,4 +344,79 @@ func TestForgedDatagramsDoNotReachTheEngine(t *testing.T) {
 	_, err = p.Read(make([]byte, 64))
 	assert.Error(t, err, "the player receives nothing forged")
 	assert.Equal(t, "g:still ok", roundTrip(t, p, "still ok"))
+}
+
+func TestTunnelClaim(t *testing.T) {
+	g1, g2 := newGameServer(t, "g1"), newGameServer(t, "g2")
+	r := newRelay(t, 0)
+	cert, err := tunnelproto.GenerateCert("node")
+	require.NoError(t, err)
+	fp := tunnelproto.Fingerprint(cert.Certificate[0])
+	r.tunnel.SetNodes([]agentapi.RelayNode{{NodeID: "n1", CertFingerprint: fp}})
+	pub1, pub2 := freeUDP(t), freeUDP(t)
+	routes := []agentapi.UDPRoute{{ServerID: "s1", PublicPort: pub1, NodeID: "n1"}, {ServerID: "s2", PublicPort: pub2, NodeID: "n1"}}
+	r.udp.Apply(routes)
+
+	// two relay-clients with the node's certificate, one per server
+	client := func(server string, g *gameServer) *tunnel.Client {
+		c := tunnel.New(cert)
+		c.Claim = []string{server}
+		c.Keepalive = 50 * time.Millisecond
+		c.MinBackoff = 20 * time.Millisecond
+		c.MaxBackoff = 50 * time.Millisecond
+		t.Cleanup(c.Close)
+		c.Apply(r.desired(), map[string]tunnel.Target{server: g.target()})
+		return c
+	}
+	c1 := client("s1", g1)
+
+	// the relay does not route s1 to the node yet: the claim is refused
+	require.Eventually(t, func() bool {
+		return c1.State().Err == tunnelproto.ClaimRejected
+	}, 5*time.Second, 10*time.Millisecond)
+	assert.False(t, c1.State().Connected)
+
+	r.tunnel.SetServers(map[string]string{"s1": "n1", "s2": "n1"})
+	c2 := client("s2", g2)
+	require.Eventually(t, func() bool { return c1.State().Connected && c2.State().Connected }, 5*time.Second, 10*time.Millisecond)
+	assert.NoError(t, c1.State().Err)
+	assert.Equal(t, "g1:a", roundTrip(t, player(t, pub1), "a"))
+	assert.Equal(t, "g2:b", roundTrip(t, player(t, pub2), "b"))
+
+	// one relay-client goes: only its server is cut off
+	c1.Close()
+	assert.Equal(t, "g2:c", roundTrip(t, player(t, pub2), "c"))
+	assert.True(t, r.connected("n1"))
+}
+
+func TestTunnelRelayTooOld(t *testing.T) {
+	// a relay from before v2: it offers no ALPN protocol and sends the hello
+	relayCert, err := tunnelproto.GenerateCert("relay")
+	require.NoError(t, err)
+	cfg := tunnelproto.ServerTLSConfig(relayCert, func(string) error { return nil })
+	cfg.NextProtos = nil
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", cfg)
+	require.NoError(t, err)
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			h, _ := tunnelproto.NewHello()
+			_ = tunnelproto.WriteHello(c, h)
+			go func() { _, _ = io.Copy(io.Discard, c); c.Close() }()
+		}
+	}()
+
+	cert, err := tunnelproto.GenerateCert("node")
+	require.NoError(t, err)
+	c := tunnel.New(cert)
+	c.Claim = []string{"s1"}
+	c.MinBackoff = 20 * time.Millisecond
+	defer c.Close()
+	c.Apply(&agentapi.DesiredRelay{Endpoint: ln.Addr().String(), CertFingerprint: tunnelproto.Fingerprint(relayCert.Certificate[0])}, nil)
+	require.Eventually(t, func() bool { return c.State().Err == tunnel.ErrRelayTooOld }, 5*time.Second, 10*time.Millisecond)
+	assert.EqualError(t, c.State().Err, "relay too old for relay-client (tunnel v1)")
 }

@@ -218,3 +218,74 @@ func TestDatagram(t *testing.T) {
 	_, err = (&tunnelproto.Datagram{Type: tunnelproto.AgentData}).Marshal(nil, key)
 	assert.Error(t, err, "data needs a server id")
 }
+
+func TestClaim(t *testing.T) {
+	var buf bytes.Buffer
+	require.NoError(t, tunnelproto.WriteClaim(&buf, []string{"server-1", "server-2"}))
+	require.NoError(t, tunnelproto.WriteClaimResult(&buf, tunnelproto.ClaimRejected))
+	ids, err := tunnelproto.ReadClaim(&buf)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"server-1", "server-2"}, ids)
+	assert.Equal(t, tunnelproto.ClaimRejected, tunnelproto.ReadClaimResult(&buf))
+	require.NoError(t, tunnelproto.WriteClaimResult(&buf, tunnelproto.ClaimOK))
+	assert.NoError(t, tunnelproto.ReadClaimResult(&buf))
+
+	assert.Error(t, tunnelproto.WriteClaim(&buf, nil))
+	assert.Error(t, tunnelproto.WriteClaim(&buf, []string{""}))
+	_, err = tunnelproto.ReadClaim(bytes.NewReader([]byte{9, 1, 1, 'x'}))
+	assert.ErrorContains(t, err, "unsupported claim version")
+	_, err = tunnelproto.ReadClaim(bytes.NewReader([]byte{tunnelproto.ClaimVersion, 0}))
+	assert.ErrorContains(t, err, "empty claim")
+	_, err = tunnelproto.ReadClaim(bytes.NewReader([]byte{tunnelproto.ClaimVersion, 2, 1, 'x'}))
+	assert.Error(t, err, "truncated")
+}
+
+// negotiated runs a handshake and returns the protocol the client ends up with.
+func negotiated(t *testing.T, server, client *tls.Config) string {
+	a, b := tcpPair(t)
+	defer a.Close()
+	defer b.Close()
+	go func() {
+		c := tls.Server(a, server)
+		if c.Handshake() == nil {
+			_, _ = c.Read(make([]byte, 1))
+		}
+		c.Close()
+	}()
+	c := tls.Client(b, client)
+	require.NoError(t, c.Handshake())
+	defer c.Close()
+	return c.ConnectionState().NegotiatedProtocol
+}
+
+func TestALPN(t *testing.T) {
+	relayCert, err := tunnelproto.GenerateCert("relay")
+	require.NoError(t, err)
+	nodeCert, err := tunnelproto.GenerateCert("node")
+	require.NoError(t, err)
+	relayFP := tunnelproto.Fingerprint(relayCert.Certificate[0])
+	server := tunnelproto.ServerTLSConfig(relayCert, func(string) error { return nil })
+
+	// a v2 client gets v2, an old client that offers nothing gets no protocol (v1)
+	assert.Equal(t, tunnelproto.ALPNv2, negotiated(t, server, tunnelproto.ClientTLSConfig(nodeCert, relayFP, tunnelproto.ALPNv2)))
+	assert.Equal(t, "", negotiated(t, server, tunnelproto.ClientTLSConfig(nodeCert, relayFP)))
+
+	// an old relay offers nothing: the v2 client sees no protocol and knows the relay is too old
+	old := tunnelproto.ServerTLSConfig(relayCert, func(string) error { return nil })
+	old.NextProtos = nil
+	assert.Equal(t, "", negotiated(t, old, tunnelproto.ClientTLSConfig(nodeCert, relayFP, tunnelproto.ALPNv2)))
+}
+
+func TestLoadCert(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tunnel.key")
+	_, err := os.Stat(path)
+	require.True(t, os.IsNotExist(err))
+	_, _, err = tunnelproto.LoadCert(path)
+	assert.Error(t, err, "not created")
+
+	_, fp, err := tunnelproto.LoadOrCreateCert(path, "node")
+	require.NoError(t, err)
+	_, fp2, err := tunnelproto.LoadCert(path)
+	require.NoError(t, err)
+	assert.Equal(t, fp, fp2)
+}

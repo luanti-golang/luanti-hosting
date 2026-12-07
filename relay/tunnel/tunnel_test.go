@@ -32,14 +32,29 @@ type testAgent struct {
 	ports map[string]string // server id -> local address
 }
 
+// dialAgent connects a v1 tunnel, which serves the whole node.
 func dialAgent(t *testing.T, port int, cert *tls.Certificate, relayFP string, ports map[string]string) (*testAgent, error) {
+	return dial(t, port, cert, relayFP, nil, ports)
+}
+
+// dial connects a tunnel; with claims it is a v2 tunnel serving only those servers.
+func dial(t *testing.T, port int, cert *tls.Certificate, relayFP string, claims []string, ports map[string]string) (*testAgent, error) {
 	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
-	conn, err := tls.Dial("tcp", addr, tunnelproto.ClientTLSConfig(cert, relayFP))
+	var protos []string
+	if claims != nil {
+		protos = []string{tunnelproto.ALPNv2}
+	}
+	conn, err := tls.Dial("tcp", addr, tunnelproto.ClientTLSConfig(cert, relayFP, protos...))
 	if err != nil {
 		return nil, err
 	}
 	_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
 	hello, err := tunnelproto.ReadHello(conn)
+	if err == nil && claims != nil {
+		if err = tunnelproto.WriteClaim(conn, claims); err == nil {
+			err = tunnelproto.ReadClaimResult(conn)
+		}
+	}
 	if err != nil {
 		conn.Close()
 		return nil, err
@@ -370,4 +385,161 @@ func TestTunnelPortChange(t *testing.T) {
 	_, err = dialAgent(t, newPort, cert, f.relayFP, nil)
 	require.NoError(t, err)
 	require.Eventually(t, func() bool { return connected(f.srv, "n1") }, 2*time.Second, 5*time.Millisecond)
+}
+
+// backend is an HTTP server that answers with its name.
+func backend(t *testing.T, name string) string {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(name))
+	}))
+	t.Cleanup(srv.Close)
+	return srv.Listener.Addr().String()
+}
+
+func get(t *testing.T, srv *tunnel.Server, node, server string) string {
+	st, err := srv.OpenStream(t.Context(), node, server)
+	require.NoError(t, err)
+	defer st.Close()
+	req, _ := http.NewRequest("GET", "http://world.example/", nil)
+	require.NoError(t, req.Write(st))
+	resp, err := http.ReadResponse(bufio.NewReader(st), req)
+	require.NoError(t, err)
+	body, _ := io.ReadAll(resp.Body)
+	return string(body)
+}
+
+// register sends a keepalive so the relay learns the tunnel's UDP address.
+func (a *testAgent) register() {
+	a.send(a.datagram(tunnelproto.AgentKeepalive, "", 0, ""))
+	require.NotNil(a.t, receive(a.t, a.udp, &a.hello.Key, 2*time.Second))
+}
+
+// payloadTo sends a datagram for server and returns what the agent received, or "".
+func payloadTo(t *testing.T, srv *tunnel.Server, node, server string, a *testAgent) string {
+	require.NoError(t, srv.SendDatagram(node, server, 1, []byte("to "+server)))
+	d := receive(t, a.udp, &a.hello.Key, 200*time.Millisecond)
+	if d == nil {
+		return ""
+	}
+	return string(d.Payload)
+}
+
+func TestTunnelClaims(t *testing.T) {
+	f := newFixture(t)
+	cert, fp := newCert(t)
+	f.srv.SetNodes([]agentapi.RelayNode{{NodeID: "n1", CertFingerprint: fp}, {NodeID: "n2", CertFingerprint: "ff"}})
+	f.srv.SetServers(map[string]string{"s1": "n1", "s2": "n1", "s3": "n2"})
+
+	// two relay-clients of one node, same certificate, one server each
+	a1, err := dial(t, f.port, cert, f.relayFP, []string{"s1"}, map[string]string{"s1": backend(t, "mtui 1")})
+	require.NoError(t, err)
+	a2, err := dial(t, f.port, cert, f.relayFP, []string{"s2"}, map[string]string{"s2": backend(t, "mtui 2")})
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return connected(f.srv, "n1") }, 2*time.Second, 5*time.Millisecond)
+
+	// each gets its own HTTP and UDP traffic
+	assert.Equal(t, "mtui 1", get(t, f.srv, "n1", "s1"))
+	assert.Equal(t, "mtui 2", get(t, f.srv, "n1", "s2"))
+	a1.register()
+	a2.register()
+	assert.Equal(t, "to s1", payloadTo(t, f.srv, "n1", "s1", a1))
+	assert.Equal(t, "to s2", payloadTo(t, f.srv, "n1", "s2", a2))
+	assert.Nil(t, receive(t, a1.udp, &a1.hello.Key, 50*time.Millisecond), "nothing for s2 on s1's tunnel")
+
+	// a tunnel's game traffic counts only for its own server
+	a1.send(a1.datagram(tunnelproto.AgentData, "s2", 1, "spoofed"))
+	a1.send(a1.datagram(tunnelproto.AgentData, "s1", 1, "to player"))
+	require.Eventually(t, func() bool { return len(f.rec.all()) == 1 }, 2*time.Second, 5*time.Millisecond)
+	time.Sleep(50 * time.Millisecond)
+	assert.Equal(t, []delivery{{"n1", "s1", 1, "to player"}}, f.rec.all())
+
+	// one node in the status, its traffic summed
+	status := f.srv.Status()
+	require.Len(t, status, 2)
+	assert.True(t, status[0].Connected)
+	assert.Positive(t, status[0].RxBytes)
+
+	// claims for a server of another node, or one without a route, are refused
+	_, err = dial(t, f.port, cert, f.relayFP, []string{"s3"}, nil)
+	assert.Equal(t, tunnelproto.ClaimRejected, err)
+	_, err = dial(t, f.port, cert, f.relayFP, []string{"unknown"}, nil)
+	assert.Equal(t, tunnelproto.ClaimRejected, err)
+	_, err = dial(t, f.port, cert, f.relayFP, []string{"s1", "s3"}, nil)
+	assert.Equal(t, tunnelproto.ClaimRejected, err)
+	assert.Equal(t, "mtui 1", get(t, f.srv, "n1", "s1"), "a refused claim leaves the others alone")
+
+	// the last tunnel of the node goes: disconnected
+	a1.close()
+	a2.close()
+	require.Eventually(t, func() bool { return !connected(f.srv, "n1") }, 2*time.Second, 5*time.Millisecond)
+}
+
+func TestTunnelClaimWinsOverV1(t *testing.T) {
+	f := newFixture(t)
+	cert, fp := newCert(t)
+	f.srv.SetNodes([]agentapi.RelayNode{{NodeID: "n1", CertFingerprint: fp}})
+	f.srv.SetServers(map[string]string{"s1": "n1", "s2": "n1"})
+
+	// an old agent's tunnel serves the whole node
+	old, err := dialAgent(t, f.port, cert, f.relayFP, map[string]string{"s1": backend(t, "old 1"), "s2": backend(t, "old 2")})
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return connected(f.srv, "n1") }, 2*time.Second, 5*time.Millisecond)
+	old.register()
+	assert.Equal(t, "old 1", get(t, f.srv, "n1", "s1"))
+	assert.Equal(t, "to s1", payloadTo(t, f.srv, "n1", "s1", old))
+
+	// a relay-client claims s1: s1 moves to it, s2 stays on the old tunnel
+	rc, err := dial(t, f.port, cert, f.relayFP, []string{"s1"}, map[string]string{"s1": backend(t, "new 1")})
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return get(t, f.srv, "n1", "s1") == "new 1" }, 2*time.Second, 5*time.Millisecond)
+	assert.Equal(t, "old 2", get(t, f.srv, "n1", "s2"))
+	rc.register()
+	assert.Equal(t, "to s1", payloadTo(t, f.srv, "n1", "s1", rc))
+	assert.Equal(t, "to s2", payloadTo(t, f.srv, "n1", "s2", old))
+
+	// the claim's tunnel goes: s1 falls back to the old one
+	rc.close()
+	require.Eventually(t, func() bool { return get(t, f.srv, "n1", "s1") == "old 1" }, 2*time.Second, 5*time.Millisecond)
+}
+
+func TestTunnelClaimReplacedAndClosed(t *testing.T) {
+	f := newFixture(t)
+	cert, fp := newCert(t)
+	f.srv.SetNodes([]agentapi.RelayNode{{NodeID: "n1", CertFingerprint: fp}})
+	f.srv.SetServers(map[string]string{"s1": "n1", "s2": "n1"})
+	a, err := dial(t, f.port, cert, f.relayFP, []string{"s1"}, nil)
+	require.NoError(t, err)
+	other, err := dial(t, f.port, cert, f.relayFP, []string{"s2"}, nil)
+	require.NoError(t, err)
+
+	// the relay-client reconnects: the new claim replaces the old connection
+	b, err := dial(t, f.port, cert, f.relayFP, []string{"s1"}, map[string]string{"s1": backend(t, "b")})
+	require.NoError(t, err)
+	select {
+	case <-a.sess.CloseChan():
+	case <-time.After(2 * time.Second):
+		t.Fatal("the old claim stays open")
+	}
+	assert.Equal(t, "b", get(t, f.srv, "n1", "s1"))
+
+	// s1 moves to another node: its claim closes, s2's stays
+	f.srv.SetServers(map[string]string{"s1": "n2", "s2": "n1"})
+	select {
+	case <-b.sess.CloseChan():
+	case <-time.After(2 * time.Second):
+		t.Fatal("the claim of a server that left the node stays open")
+	}
+	_, err = f.srv.OpenStream(t.Context(), "n1", "s1")
+	assert.ErrorIs(t, err, tunnel.ErrNotConnected)
+	assert.True(t, connected(f.srv, "n1"))
+
+	// the node's certificate changes: every tunnel of it closes
+	_, newFP := newCert(t)
+	f.srv.SetNodes([]agentapi.RelayNode{{NodeID: "n1", CertFingerprint: newFP}})
+	select {
+	case <-other.sess.CloseChan():
+	case <-time.After(2 * time.Second):
+		t.Fatal("a claim with the old certificate stays open")
+	}
+	assert.False(t, connected(f.srv, "n1"))
 }

@@ -1,6 +1,8 @@
 # Seamless agent and relay updates for game traffic (UDP)
 
-Status: plan, not scheduled. Date: 2026-12-04.
+Status: plan, not scheduled. Date: 2026-12-04. Step 3 is replaced by the relay-client
+([relay-client.md](relay-client.md)), built: the tunnel no longer lives in the agent, so an agent
+update leaves game traffic alone. Steps 1 and 2 still apply, inside the relay-client.
 
 ## Context
 

@@ -1,6 +1,6 @@
 # relay-client: architecture overview
 
-Status: overview of the plan in [relay-client.md](relay-client.md), not built. Date: 2026-12-06.
+Status: overview of the plan in [relay-client.md](relay-client.md), built 2026-12-07. Date: 2026-12-06.
 The current architecture is in [docs/architecture.md](../docs/architecture.md); this page shows only
 what the relay-client changes and how the parts fit together afterwards.
 

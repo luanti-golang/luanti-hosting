@@ -79,8 +79,7 @@ func (d *Docker) EnsureNetwork(ctx context.Context, name string) error {
 }
 
 // ConnectContainer attaches a container to a network unless it is attached
-// already. The agent attaches its own container to the luanti network, so it
-// reaches the servers' engines and mtuis by container name.
+// already, e.g. a test container that has to reach engines and mtuis by name.
 func (d *Docker) ConnectContainer(ctx context.Context, networkName, container string) error {
 	res, err := d.cli.ContainerInspect(ctx, container, client.ContainerInspectOptions{})
 	if err != nil {
@@ -137,31 +136,39 @@ func (d *Docker) ListManaged(ctx context.Context) ([]agentapi.ManagedContainer, 
 	return list, nil
 }
 
-// Mount binds a host directory into a container.
+// Mount binds a host directory or file into a container.
 type Mount struct {
 	Source string
 	Target string
+	// omitempty keeps the spec hash of existing read-write mounts unchanged
+	ReadOnly bool `json:",omitempty"`
 }
 
 // ContainerSpec is everything the agent sets on a container it creates. It
 // publishes no ports: players reach the containers only through the relay
-// tunnel, which the agent serves from inside the luanti network.
+// tunnel, which each server's relay-client serves from inside the luanti
+// network.
 type ContainerSpec struct {
 	Name     string
 	Hostname string
 	Image    string
-	User     string
-	Cmd      []string
-	Env      []string
-	Labels   map[string]string
-	Mounts   []Mount
-	Network  string
+	// HashImage, if set, stands in for Image in the spec hash, so the
+	// container is not recreated when only Image changes. Not part of the
+	// hash itself, so specs without it hash as before.
+	HashImage string `json:"-"`
+	User      string
+	Cmd       []string
+	Env       []string
+	Labels    map[string]string
+	Mounts    []Mount
+	Network   string
 }
 
 // ContainerInfo is what the agent reads back from a container.
 type ContainerInfo struct {
 	ID       string
-	Image    string
+	Image    string // the image as named at creation
+	ImageID  string // sha256:..., the image the container runs
 	State    string // created, running, restarting, exited, ...
 	ExitCode int
 	Restarts int
@@ -199,7 +206,7 @@ func (d *Docker) Inspect(ctx context.Context, name string) (*ContainerInfo, erro
 		return nil, fmt.Errorf("inspect %s: %w", name, err)
 	}
 	c := res.Container
-	info := &ContainerInfo{ID: c.ID, Restarts: c.RestartCount}
+	info := &ContainerInfo{ID: c.ID, ImageID: c.Image, Restarts: c.RestartCount}
 	if c.Config != nil {
 		info.Image = c.Config.Image
 		info.Labels = c.Config.Labels
@@ -215,7 +222,7 @@ func (d *Docker) Inspect(ctx context.Context, name string) (*ContainerInfo, erro
 func (d *Docker) Run(ctx context.Context, spec *ContainerSpec) error {
 	mounts := make([]mount.Mount, 0, len(spec.Mounts))
 	for _, m := range spec.Mounts {
-		mounts = append(mounts, mount.Mount{Type: mount.TypeBind, Source: m.Source, Target: m.Target})
+		mounts = append(mounts, mount.Mount{Type: mount.TypeBind, Source: m.Source, Target: m.Target, ReadOnly: m.ReadOnly})
 	}
 
 	res, err := d.cli.ContainerCreate(ctx, client.ContainerCreateOptions{

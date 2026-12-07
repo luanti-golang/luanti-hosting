@@ -8,9 +8,10 @@
 #   scripts/e2e-relay.sh down    delete the server, stop and remove the project and its data
 #
 # The chain under test:
-#   player --udp--> localhost:4000x (relay) --tunnel--> agent --> engine-*:4000x (luanti network)
-#   curl --https--> localhost:8443 (traefik) --> relay :7480 --tunnel--> agent --> mtui-*:8080
-# Nothing is published on the docker host for the server itself.
+#   player --udp--> localhost:4000x (relay) --tunnel--> relay-client-* --> engine-*:4000x (luanti network)
+#   curl --https--> localhost:8443 (traefik) --> relay :7480 --tunnel--> relay-client-* --> mtui-*:8080
+# Nothing is published on the docker host for the server itself. The agent
+# only manages the containers: restarting it does not interrupt game traffic.
 #
 # Needs docker compose, curl, jq and python3 with bcrypt. The engine starts once
 # mtui has provisioned minetest_game (git clone), so the first run takes a while.
@@ -25,6 +26,8 @@ JAR=/tmp/luanti-hosting-e2e.cookies
 MANAGER=http://localhost:8080
 ADMIN_PASSWORD=admin-e2e
 FQDN=world$SERVER_DOMAIN_SUFFIX
+# the agent runs from source; its relay-clients need a real agent image
+export RELAY_CLIENT_IMAGE=luanti-hosting-agent:e2e
 
 compose() { docker compose -p "$PROJECT" --profile relay --profile agent "$@"; }
 log() { printf '\033[1m== %s\033[0m\n' "$*"; }
@@ -91,8 +94,16 @@ up() {
 	AGENT_TOKEN=$(jq -r .install_command <<<"$install" | sed -n 's/.*AGENT_TOKEN=\([0-9a-f]*\).*/\1/p')
 	[[ -n $RELAY_TOKEN && -n $AGENT_TOKEN ]] || fail "no registration tokens in the install answers"
 
+	log "building the agent image for the relay-clients ($RELAY_CLIENT_IMAGE)"
+	docker build -q -f Dockerfile.agent -t "$RELAY_CLIENT_IMAGE" . >/dev/null
+
 	log "starting relay, traefik and agent"
-	export RELAY_ID RELAY_TOKEN AGENT_ID AGENT_TOKEN
+	# the relay-clients run on the agent's network and reach the relay's
+	# published tunnel port through its gateway
+	docker network inspect luanti >/dev/null 2>&1 || docker network create --label luanti-hosting.managed=true luanti >/dev/null
+	RELAY_PUBLIC_IPV4=$(docker network inspect luanti -f '{{range .IPAM.Config}}{{.Gateway}} {{end}}' | tr ' ' '\n' | grep -m1 '\.')
+	[[ -n $RELAY_PUBLIC_IPV4 ]] || fail "no IPv4 gateway on the luanti network"
+	export RELAY_ID RELAY_TOKEN AGENT_ID AGENT_TOKEN RELAY_PUBLIC_IPV4
 	compose up -d relay traefik agent
 
 	log "waiting for relay and agent to register (servers need both)"
@@ -117,6 +128,12 @@ route_ok() { [[ $(api GET "/api/servers/$SERVER_ID" | jq -r .server.relay_state)
 
 # probe <port>: a Luanti client handshake, see scripts/luanti-probe.py
 probe() { python3 scripts/luanti-probe.py "$1"; }
+# probe_session <port> <command...>: the session is still accepted after the command ran
+probe_session() {
+	local port=$1
+	shift
+	python3 scripts/luanti-probe.py --session "$port" -- "$@"
+}
 
 mtui_via_traefik() {
 	local code
@@ -129,7 +146,7 @@ check() {
 	source "$STATE"
 	api POST /api/login "{\"username\":\"admin\",\"password\":\"$ADMIN_PASSWORD\"}" >/dev/null
 
-	log "waiting for the tunnel (agent -> relay)"
+	log "waiting for the tunnel (relay-client -> relay)"
 	wait_for 600 "the node's tunnel" node_tunnel_connected
 	log "waiting for the relay's route"
 	wait_for 120 "the relay route" route_ok
@@ -154,6 +171,15 @@ check() {
 	local tunnel
 	tunnel=$(api GET "/api/admin/nodes/$AGENT_ID" | jq -c '.node | {tunnel_connected, tunnel_rx_bytes, tunnel_tx_bytes}')
 	echo "tunnel: $tunnel"
+
+	local rc
+	rc=$(docker ps --filter "label=luanti-hosting.server-id=$SERVER_ID" --filter label=luanti-hosting.role=relay-client --format '{{.Names}} {{.Status}}')
+	[[ -n $rc ]] || fail "no relay-client container for the server"
+	echo "relay-client: $rc"
+
+	log "agent restart during a game session: the session survives"
+	probe_session "$relay_port" docker restart "$(compose ps -q agent)"
+	wait_for 120 "the node to come back online" node_online
 
 	log "all checks passed"
 	echo "join with a real client:  luanti --address 127.0.0.1 --port $relay_port --name e2e --password e2e --go"

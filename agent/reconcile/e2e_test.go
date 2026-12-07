@@ -3,13 +3,15 @@
 package reconcile_test
 
 // End-to-end test of the reconciler against the real docker daemon and the
-// real engine and mtui images. It needs root (the world dir is chowned to the
-// engine's user), to run in a container (it attaches itself to the luanti
-// network, like the agent, and reaches mtui and the engine by name) and the
-// data dir at the same path inside and out:
+// real engine, mtui and agent images. It needs root (the world dir is chowned
+// to the engine's user), to run in a container (it attaches itself to the
+// luanti network and reaches mtui and the engine by name), the data dir at the
+// same path inside and out, and an agent image for the relay-client:
 //
+//	docker build -f Dockerfile.agent -t luanti-hosting-agent:dev .
 //	docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
 //	  -v /tmp/lh-e2e:/tmp/lh-e2e -v "$PWD":/src -w /src -e E2E_DATA_DIR=/tmp/lh-e2e \
+//	  -e E2E_RELAY_CLIENT_IMAGE=luanti-hosting-agent:dev \
 //	  golang:1.26 go test -tags e2e -run TestE2E -v ./agent/reconcile/
 
 import (
@@ -25,6 +27,8 @@ import (
 	"github.com/luanti-hosting/luanti-hosting/agent/docker"
 	"github.com/luanti-hosting/luanti-hosting/agent/reconcile"
 	"github.com/luanti-hosting/luanti-hosting/agentapi"
+	"github.com/luanti-hosting/luanti-hosting/relayclient"
+	"github.com/luanti-hosting/luanti-hosting/tunnelproto"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -52,12 +56,18 @@ func TestE2E(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, d.ConnectContainer(ctx, docker.NetworkName, self), "the test runs in a container")
 
+	keyFile := filepath.Join(dataDir, "agent", "tunnel.key")
+	_, fp, err := tunnelproto.LoadOrCreateCert(keyFile, "e2e")
+	require.NoError(t, err)
 	r := reconcile.New(&reconcile.Config{
-		DataDir:      dataDir,
-		EngineImage:  "ghcr.io/luanti-org/luanti",
-		UIImage:      "ghcr.io/luanti-golang/mtui",
-		MtuiFeatures: "api,luashell,modmanagement,minetest_config,signup",
+		DataDir:          dataDir,
+		EngineImage:      "ghcr.io/luanti-org/luanti",
+		UIImage:          "ghcr.io/luanti-golang/mtui",
+		MtuiFeatures:     "api,luashell,modmanagement,minetest_config,signup",
+		RelayClientImage: envOr("E2E_RELAY_CLIENT_IMAGE", "luanti-hosting-agent:dev"),
+		TunnelKey:        keyFile,
 	}, d)
+	r.SetTunnelFingerprint(fp)
 
 	id := fmt.Sprintf("e2e00000-0000-0000-0000-%012d", time.Now().Unix())
 	port := 30777
@@ -69,6 +79,7 @@ func TestE2E(t *testing.T) {
 		// always clean up
 		d.Remove(context.Background(), reconcile.EngineName(id))
 		d.Remove(context.Background(), reconcile.UIName(id))
+		d.Remove(context.Background(), reconcile.RelayClientName(id))
 		os.RemoveAll(filepath.Join(dataDir, "servers", id))
 	}()
 
@@ -83,6 +94,12 @@ func TestE2E(t *testing.T) {
 		resp.Body.Close()
 		return resp.StatusCode == 200
 	}, time.Minute, time.Second, "mtui answers on the luanti network")
+
+	// the relay-client runs and, without a relay, reports why it has no tunnel
+	assert.Eventually(t, func() bool {
+		st, err := relayclient.ReadStatus(r.RelayClientDir(id))
+		return err == nil && st.Error == "no relay known yet"
+	}, time.Minute, time.Second, "the relay-client reports its status")
 
 	// 2. a game appears in world/game (as mtui would install it): the engine starts and stays up
 	world := filepath.Join(dataDir, "servers", id, "world")

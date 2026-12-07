@@ -148,3 +148,100 @@ func ReadStreamResult(r io.Reader) error {
 	}
 	return nil
 }
+
+// Protocol versions are negotiated through TLS ALPN. A client that offers no
+// protocol speaks v1: one tunnel serves the whole node. A v2 client writes a
+// claim after the hello and serves only the servers it claimed, so one node
+// can hold many tunnels, one per relay-client.
+const (
+	ALPNv1 = "lht/1"
+	ALPNv2 = "lht/2"
+)
+
+// ClaimVersion is the first byte of a claim.
+const ClaimVersion = 1
+
+const maxClaim = 255
+
+// ClaimResult is the relay's one-byte answer to a claim.
+type ClaimResult byte
+
+const (
+	ClaimOK       ClaimResult = 0
+	ClaimRejected ClaimResult = 1 // a server is not routed to the node
+)
+
+func (r ClaimResult) Error() string {
+	switch r {
+	case ClaimOK:
+		return "ok"
+	case ClaimRejected:
+		return "the relay rejected the claim: the server is not routed to this node (yet)"
+	}
+	return fmt.Sprintf("claim result %d", byte(r))
+}
+
+// WriteClaim names the servers a v2 tunnel serves:
+//
+//	version(1) count(1) [len(1) server_id]...
+func WriteClaim(w io.Writer, serverIDs []string) error {
+	if len(serverIDs) == 0 || len(serverIDs) > maxClaim {
+		return errors.New("invalid number of claimed servers")
+	}
+	b := []byte{ClaimVersion, byte(len(serverIDs))}
+	for _, id := range serverIDs {
+		if len(id) == 0 || len(id) > maxServerIDLen {
+			return errors.New("invalid server id length")
+		}
+		b = append(b, byte(len(id)))
+		b = append(b, id...)
+	}
+	_, err := w.Write(b)
+	return err
+}
+
+func ReadClaim(r io.Reader) ([]string, error) {
+	var h [2]byte
+	if _, err := io.ReadFull(r, h[:]); err != nil {
+		return nil, fmt.Errorf("reading the claim: %w", err)
+	}
+	if h[0] != ClaimVersion {
+		return nil, fmt.Errorf("unsupported claim version %d", h[0])
+	}
+	if h[1] == 0 {
+		return nil, errors.New("empty claim")
+	}
+	ids := make([]string, 0, h[1])
+	for range int(h[1]) {
+		var n [1]byte
+		if _, err := io.ReadFull(r, n[:]); err != nil {
+			return nil, fmt.Errorf("reading the claim: %w", err)
+		}
+		if n[0] == 0 {
+			return nil, errors.New("empty server id in the claim")
+		}
+		id := make([]byte, n[0])
+		if _, err := io.ReadFull(r, id); err != nil {
+			return nil, fmt.Errorf("reading the claim: %w", err)
+		}
+		ids = append(ids, string(id))
+	}
+	return ids, nil
+}
+
+func WriteClaimResult(w io.Writer, res ClaimResult) error {
+	_, err := w.Write([]byte{byte(res)})
+	return err
+}
+
+// ReadClaimResult returns nil for ClaimOK and the result as error otherwise.
+func ReadClaimResult(r io.Reader) error {
+	var b [1]byte
+	if _, err := io.ReadFull(r, b[:]); err != nil {
+		return fmt.Errorf("reading the claim result: %w", err)
+	}
+	if res := ClaimResult(b[0]); res != ClaimOK {
+		return res
+	}
+	return nil
+}

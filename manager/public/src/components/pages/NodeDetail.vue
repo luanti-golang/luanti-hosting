@@ -173,8 +173,8 @@ onMounted(async () => {
 			<div class="card-body">
 				<p class="small text-body-secondary mb-3">
 					Players reach the node's servers only through its relay: the relay has the public address and
-					forwards the game and mtui traffic through a tunnel the node's agent opens. The node itself
-					publishes no ports.
+					forwards the game and mtui traffic through the tunnels the node opens, one per server (its
+					relay-client). The node itself publishes no ports; the tunnel shows connected while any is up.
 				</p>
 				<div class="row g-2 align-items-end">
 					<div class="col-md-6">

@@ -29,7 +29,7 @@
 
   <!-- Title -->
   <text x="40" y="48" font-size="24" font-weight="bold">luanti-hosting — architecture overview</text>
-  <text x="40" y="74" font-size="13" fill="#475569">Admins bring their own docker hosts (nodes). Every node is behind a relay. Agents and relays only open outbound connections and pull desired state from the manager.</text>
+  <text x="40" y="74" font-size="13" fill="#475569">Admins bring their own docker hosts (nodes). Every node is behind a relay. Nothing connects into a node: agents and relays pull desired state from the manager, relay-clients dial the relay.</text>
 
   <!-- ============ MANAGER HOST ============ -->
   <rect class="region" x="40" y="105" width="520" height="440" rx="10"/>
@@ -105,19 +105,19 @@
   <text class="small" x="1088" y="357">register · heartbeat · desired-state · status</text>
   <rect x="1076" y="370" width="448" height="38" rx="5" fill="#fff" stroke="#c4b5fd"/>
   <text x="1088" y="388" font-weight="bold">HTTP reverse proxy</text><text class="mono" x="1240" y="388">127.0.0.1:7480</text>
-  <text class="small" x="1088" y="402">routes by Host → yamux stream to the node · WebSockets</text>
+  <text class="small" x="1088" y="402">routes by Host → yamux stream to the server's tunnel · WebSockets</text>
   <rect x="1076" y="415" width="448" height="38" rx="5" fill="#fff" stroke="#c4b5fd"/>
   <text x="1088" y="433" font-weight="bold">Tunnel server</text><text class="mono" x="1240" y="433">TCP+UDP :7400</text>
-  <text class="small" x="1088" y="447">mutual TLS 1.3, pinned fingerprints · HMAC'd UDP channel</text>
+  <text class="small" x="1088" y="447">mTLS 1.3, pinned · ALPN lht/2: one tunnel per server (claim) · HMAC'd UDP</text>
   <rect x="1076" y="460" width="448" height="38" rx="5" fill="#fff" stroke="#c4b5fd"/>
   <text x="1088" y="478" font-weight="bold">Public game ports</text><text class="mono" x="1240" y="478">UDP 30000–30049</text>
   <text class="small" x="1088" y="492">one listener per server · per-player sessions</text>
 
   <!-- ============ CONTROL PLANE BUS ============ -->
   <path class="blue" d="M160,580 V419" marker-end="url(#a-blue)"/>
-  <path class="blue" d="M1310,812 V580 H160"/>
+  <path class="blue" d="M560,812 V580 H160"/>
   <circle cx="160" cy="580" r="4" fill="#2563eb"/>
-  <text class="lbl" x="180" y="572" fill="#1d4ed8">agents → manager: REST/HTTPS poll (outbound only) · Bearer agent_id:secret · heartbeat 15 s, desired-state 10 s</text>
+  <text class="lbl" x="180" y="572" fill="#1d4ed8">agents → manager: REST/HTTPS poll · Bearer agent_id:secret · heartbeat 15 s, desired-state 10 s</text>
 
   <!-- ============ CLIENTS ============ -->
   <rect class="box" x="620" y="605" width="360" height="60" rx="8" fill="#fff7ed" stroke="#ea580c"/>
@@ -137,63 +137,83 @@
   <text class="rsub" x="290" y="795">behind NAT / CGNAT / firewall · publishes no ports · one or more per relay</text>
 
   <!-- /data -->
-  <rect class="box" x="60" y="815" width="460" height="120" rx="8" fill="#ffffff" stroke="#94a3b8"/>
+  <rect class="box" x="60" y="815" width="380" height="136" rx="8" fill="#ffffff" stroke="#94a3b8"/>
   <text class="btitle" x="74" y="837">/data  (host volume)</text>
-  <text class="mono" x="74" y="857">servers/{id}/world/        minetest.conf, world.mt</text>
-  <text class="mono" x="74" y="873">servers/{id}/world/game/   game, installed via mtui</text>
-  <text class="mono" x="74" y="889">servers/{id}/world/worldmods/</text>
-  <text class="mono" x="74" y="905">agent/credentials.json · agent/tunnel.key</text>
-  <text class="mono" x="74" y="921">trash/{id}-{ts}/           removed servers</text>
-  <text class="small" x="74" y="960">the world dir is mounted at /world in the</text>
-  <text class="small" x="74" y="976">engine and mtui containers of its server</text>
-
-  <!-- docker network -->
-  <rect x="560" y="808" width="450" height="240" rx="8" fill="none" stroke="#16a34a" stroke-dasharray="6 4"/>
-  <text class="small" x="570" y="825">docker network "luanti" (agent attached too)</text>
-
-  <rect class="box" x="580" y="835" width="410" height="80" rx="8" fill="#fff7ed" stroke="#ea580c"/>
-  <text class="btitle" x="594" y="857">mtui-{id}</text><text class="mono" x="700" y="857">ghcr.io/luanti-golang/mtui</text>
-  <text class="small" x="594" y="875">view &amp; admin tool, installs the game and mods</text>
-  <text class="small" x="594" y="891">:8080 · runs as 30000:30000 · no docker socket</text>
-  <text class="small" x="594" y="907">no engine control (restart = shutdown via mod)</text>
-
-  <rect class="box" x="580" y="955" width="410" height="80" rx="8" fill="#ecfdf5" stroke="#16a34a"/>
-  <text class="btitle" x="594" y="977">engine-{id}</text><text class="mono" x="700" y="977">ghcr.io/luanti-org/luanti</text>
-  <text class="small" x="594" y="995">UDP {port} (= public port on the relay) · unless-stopped</text>
-  <text class="small" x="594" y="1011">started once world/game/game.conf exists</text>
-  <text class="small" x="594" y="1027">sees every player as the agent's address</text>
-
-  <path class="gdash" d="M785,919 V951" marker-start="url(#a-gray)" marker-end="url(#a-gray)"/>
-  <text class="small" x="793" y="940">companion mod (HTTP)</text>
+  <text class="mono" x="74" y="857">servers/{id}/world/ · minetest.conf</text>
+  <text class="mono" x="74" y="873">servers/{id}/world/game/ · via mtui</text>
+  <text class="mono" x="74" y="889">servers/{id}/relay-client/ · desired, status</text>
+  <text class="mono" x="74" y="905">agent/credentials.json</text>
+  <text class="mono" x="74" y="921">agent/tunnel.key · the node's certificate</text>
+  <text class="mono" x="74" y="937">trash/{id}-{ts}/ · removed servers</text>
+  <text class="small" x="74" y="975">world/ is mounted at /world in engine and mtui;</text>
+  <text class="small" x="74" y="991">relay-client/ and tunnel.key (read-only) in the</text>
+  <text class="small" x="74" y="1007">relay-client. The agent writes desired.json, the</text>
+  <text class="small" x="74" y="1023">relay-client answers with status.json.</text>
 
   <!-- agent -->
-  <rect class="box" x="1300" y="815" width="245" height="160" rx="8" fill="#ffffff" stroke="#2563eb"/>
-  <text class="btitle" x="1314" y="837">luanti-hosting-agent</text>
-  <text class="small" x="1314" y="855">installed via copied docker run</text>
-  <text class="small" x="1314" y="871">register → credentials.json</text>
-  <text class="small" x="1314" y="887">heartbeat + reconcile loops</text>
-  <text class="small" x="1314" y="903" fill="#6d28d9" font-weight="bold">tunnel client (mTLS, dials out)</text>
-  <text class="small" x="1314" y="919">HTTP streams → mtui-{id}:8080</text>
-  <text class="small" x="1314" y="935">UDP sessions → engine-{id}:{port}</text>
-  <text class="small" x="1314" y="951">reports SETUP / RUNNING / STARTING /</text>
-  <text class="small" x="1314" y="965">ERROR / REMOVED</text>
+  <rect class="box" x="470" y="815" width="250" height="175" rx="8" fill="#ffffff" stroke="#2563eb"/>
+  <text class="btitle" x="484" y="837">luanti-hosting-agent</text>
+  <text class="small" x="484" y="855">installed via copied docker run</text>
+  <text class="small" x="484" y="871">register → credentials.json</text>
+  <text class="small" x="484" y="887">heartbeat + reconcile loops, self-update</text>
+  <text class="small" x="484" y="903">owns tunnel.key, reports its fingerprint</text>
+  <text class="small" x="484" y="919">creates one relay-client per server,</text>
+  <text class="small" x="484" y="935">writes desired.json, reads status.json</text>
+  <text class="small" x="484" y="951" fill="#1d4ed8" font-weight="bold">control plane only: not in the data path</text>
+  <text class="small" x="484" y="967">reports SETUP / RUNNING / STARTING /</text>
+  <text class="small" x="484" y="981">ERROR / REMOVED</text>
 
-  <rect class="box" x="1300" y="990" width="245" height="55" rx="8" fill="#f1f5f9" stroke="#64748b"/>
-  <text class="mono" x="1314" y="1011">/var/run/docker.sock</text>
-  <text class="small" x="1314" y="1029">docker SDK: create &amp; manage</text>
-  <path class="gray" d="M1420,975 V986" marker-end="url(#a-gray)"/>
+  <rect class="box" x="470" y="1000" width="250" height="48" rx="8" fill="#f1f5f9" stroke="#64748b"/>
+  <text class="mono" x="484" y="1019">/var/run/docker.sock</text>
+  <text class="small" x="484" y="1037">docker SDK: create &amp; manage</text>
+  <path class="gray" d="M690,990 V996" marker-end="url(#a-gray)"/>
 
-  <path class="pdot" d="M1300,875 H994" marker-end="url(#a-purple)"/>
-  <path class="pdot" d="M1300,945 H1150 V985 H994" marker-end="url(#a-purple)"/>
-  <path class="gray" d="M1300,1025 H1014" marker-end="url(#a-gray)"/>
-  <text class="small" x="1030" y="1019">containers, network</text>
-  <text class="small" x="1030" y="869">forwards tunnel traffic</text>
+  <path class="gdash" d="M466,880 H444" marker-end="url(#a-gray)"/>
+  <path class="gray" d="M720,1024 H746" marker-end="url(#a-gray)"/>
+
+  <!-- docker network -->
+  <rect x="750" y="808" width="795" height="240" rx="8" fill="none" stroke="#16a34a" stroke-dasharray="6 4"/>
+  <text class="small" x="760" y="825">docker network "luanti" · per server: mtui, engine and relay-client</text>
+
+  <rect class="box" x="770" y="835" width="390" height="80" rx="8" fill="#fff7ed" stroke="#ea580c"/>
+  <text class="btitle" x="784" y="857">mtui-{id}</text><text class="mono" x="884" y="857">ghcr.io/luanti-golang/mtui</text>
+  <text class="small" x="784" y="875">view &amp; admin tool, installs the game and mods</text>
+  <text class="small" x="784" y="891">:8080 · runs as 30000:30000 · no docker socket</text>
+  <text class="small" x="784" y="907">no engine control (restart = shutdown via mod)</text>
+
+  <rect class="box" x="770" y="955" width="390" height="80" rx="8" fill="#ecfdf5" stroke="#16a34a"/>
+  <text class="btitle" x="784" y="977">engine-{id}</text><text class="mono" x="884" y="977">ghcr.io/luanti-org/luanti</text>
+  <text class="small" x="784" y="995">UDP {port} (= public port on the relay) · unless-stopped</text>
+  <text class="small" x="784" y="1011">started once world/game/game.conf exists</text>
+  <text class="small" x="784" y="1027">sees each player as a socket of the relay-client</text>
+
+  <path class="gdash" d="M965,919 V951" marker-start="url(#a-gray)" marker-end="url(#a-gray)"/>
+  <text class="small" x="973" y="940">companion mod (HTTP)</text>
+
+  <!-- relay-client -->
+  <rect class="box" x="1296" y="841" width="240" height="194" rx="8" fill="#ffffff" stroke="#c4b5fd"/>
+  <rect class="box" x="1290" y="835" width="240" height="194" rx="8" fill="#f5f3ff" stroke="#7c3aed"/>
+  <text class="btitle" x="1304" y="857">relay-client-{id}</text>
+  <text class="small" x="1304" y="875">agent image, command relay-client</text>
+  <text class="small" x="1304" y="893" fill="#6d28d9" font-weight="bold">tunnel to the relay (mTLS, dials out)</text>
+  <text class="small" x="1304" y="909">claims its server (tunnel v2)</text>
+  <text class="small" x="1304" y="925">HTTP streams → mtui-{id}:8080</text>
+  <text class="small" x="1304" y="941">UDP sessions → engine-{id}:{port}</text>
+  <text class="small" x="1304" y="957">node's key read-only · no docker socket,</text>
+  <text class="small" x="1304" y="973">no manager credentials</text>
+  <text class="small" x="1304" y="989">kept across agent updates;</text>
+  <text class="small" x="1304" y="1005">recreated when its Revision changes</text>
+
+  <path class="pdot" d="M1290,875 H1164" marker-end="url(#a-purple)"/>
+  <path class="pdot" d="M1290,995 H1164" marker-end="url(#a-purple)"/>
+  <text class="small" x="1180" y="869">HTTP (mtui)</text>
+  <text class="small" x="1180" y="989">UDP (game)</text>
 
   <!-- tunnel -->
-  <path class="purple" d="M1500,812 V529" marker-end="url(#a-purple)"/>
-  <text class="lbl" x="1490" y="660" text-anchor="end" fill="#6d28d9" font-weight="bold">mTLS tunnel :7400</text>
-  <text class="small" x="1490" y="676" text-anchor="end">dials out · yamux</text>
-  <text class="small" x="1490" y="690" text-anchor="end">+ UDP channel</text>
+  <path class="purple" d="M1480,831 V529" marker-end="url(#a-purple)"/>
+  <text class="lbl" x="1470" y="660" text-anchor="end" fill="#6d28d9" font-weight="bold">mTLS tunnel :7400, one per server</text>
+  <text class="small" x="1470" y="676" text-anchor="end">dials out · ALPN lht/2 + claim</text>
+  <text class="small" x="1470" y="690" text-anchor="end">yamux + UDP channel</text>
 
   <!-- ============ LEGEND ============ -->
   <g transform="translate(40,1085)">
@@ -201,10 +221,10 @@
     <line x1="70" y1="0" x2="110" y2="0" class="blue"/><text x="118" y="4">control plane (REST/HTTPS, desired state)</text>
     <line x1="390" y1="0" x2="430" y2="0" class="green"/><text x="438" y="4">Luanti game traffic (UDP)</text>
     <line x1="610" y1="0" x2="650" y2="0" class="orange"/><text x="658" y="4">web traffic (manager UI, mtui)</text>
-    <line x1="860" y1="0" x2="900" y2="0" class="purple"/><text x="908" y="4">agent → relay tunnel</text>
-    <line x1="1060" y1="0" x2="1100" y2="0" class="gray"/><text x="1108" y="4">docker management</text>
-    <line x1="1250" y1="0" x2="1290" y2="0" class="gdash"/><text x="1298" y="4">internal HTTP</text>
+    <line x1="860" y1="0" x2="900" y2="0" class="purple"/><text x="908" y="4">relay-client → relay tunnel</text>
+    <line x1="1090" y1="0" x2="1130" y2="0" class="gray"/><text x="1138" y="4">docker management</text>
+    <line x1="1280" y1="0" x2="1320" y2="0" class="gdash"/><text x="1328" y="4">internal HTTP, files</text>
         <rect x="70" y="24" width="40" height="18" rx="3" fill="#fef2f2" stroke="#dc2626" stroke-dasharray="6 4"/><text x="118" y="38">dashed red region = no inbound ports, outbound connections only</text>
-    <text x="610" y="38" fill="#475569">Engine and mtui publish nothing; the agent reaches them by name on the "luanti" network.</text>
+    <text x="610" y="38" fill="#475569">Engine and mtui publish nothing; each server's relay-client reaches them by name on the "luanti" network.</text>
   </g>
 </svg>

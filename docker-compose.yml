@@ -63,13 +63,15 @@ services:
       # same path inside and out; the e2e script uses its own dir
       - "${AGENT_DATA_DIR:-/tmp/luanti-hosting-data}:${AGENT_DATA_DIR:-/tmp/luanti-hosting-data}"
     working_dir: /src
-    # the agent attaches its own container to the "luanti" network (found by its
-    # hostname, the container id) and reaches engines and mtuis there by name
+    # each server's tunnel runs in a relay-client container on the "luanti"
+    # network, from an agent image: this container runs from source, so build
+    # one first (docker build -f Dockerfile.agent -t luanti-hosting-agent:dev .)
     environment:
       MANAGER_URL: http://manager:8080
       AGENT_ID: ${AGENT_ID:-}
       AGENT_TOKEN: ${AGENT_TOKEN:-}
       DATA_DIR: ${AGENT_DATA_DIR:-/tmp/luanti-hosting-data}
+      RELAY_CLIENT_IMAGE: ${RELAY_CLIENT_IMAGE:-luanti-hosting-agent:dev}
       # runs from source in a golang container: there is no agent image to update
       SELF_UPDATE: "false"
       LOGLEVEL: debug
@@ -92,18 +94,23 @@ services:
       MANAGER_URL: http://manager:8080
       RELAY_ID: ${RELAY_ID:-}
       RELAY_TOKEN: ${RELAY_TOKEN:-}
-      PUBLIC_IPV4: 127.0.0.1
+      # relay-clients run on the agent's "luanti" network and dial this address:
+      # the network's gateway reaches the published tunnel port (the e2e script
+      # sets it; find it with docker network inspect luanti)
+      PUBLIC_IPV4: ${RELAY_PUBLIC_IPV4:-127.0.0.1}
       TUNNEL_PORT: 7400
       LOGLEVEL: debug
       NO_PROXY: "localhost,manager"
       no_proxy: "localhost,manager"
     networks:
       default:
-        # with SERVER_DOMAIN_SUFFIX=.luanti.local, agents dial the relay named
-        # "dev" at this name, which leads here over the compose network
+        # the relay's DNS name with SERVER_DOMAIN_SUFFIX=.luanti.local; the
+        # manager hands it out only to a relay without a public address
         aliases: ["dev.relay.luanti.local"]
     ports:
       - "40000-40009:40000-40009/udp" # game traffic (create the relay with this range)
+      - "7400:7400/tcp"               # tunnel, for the relay-clients
+      - "7400:7400/udp"
       - "8000:80"                     # traefik, in this network namespace
       - "8443:443"
     depends_on:

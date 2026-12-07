@@ -4,12 +4,15 @@ Manager, agent and relay for hosting Luanti servers on your own docker hosts.
 Architecture: [docs/architecture.md](docs/architecture.md).
 
 - `cmd/manager`, `manager/`: web UI, user/admin API, agent API (PostgreSQL)
-- `cmd/agent`, `agent/`: runs on each docker node, pulls desired state from the manager
+- `cmd/agent`, `agent/`: runs on each docker node, pulls desired state from the manager and runs
+  each server's containers: engine, mtui and a relay-client
+- `relayclient/`: the relay-client (`agent relay-client`, same image): one container per server that
+  holds the server's tunnel to the relay, configured by the agent through files
 - `cmd/relay`, `relay/`: the only public entry point: forwards game traffic (UDP) and mtui (HTTP,
-  behind Traefik) through a mutual-TLS tunnel the node's agent opens. Every node is behind a relay
-  and publishes no ports.
+  behind Traefik) through the mutual-TLS tunnels the node's relay-clients open. Every node is
+  behind a relay and publishes no ports.
 - `agentapi/`: shared REST contracts (manager <-> agent, manager <-> relay)
-- `tunnelproto/`: wire format of the agent <-> relay tunnel
+- `tunnelproto/`: wire format of the node <-> relay tunnel
 
 ## Development
 
@@ -17,6 +20,7 @@ Architecture: [docs/architecture.md](docs/architecture.md).
 docker compose up                          # postgres + manager on :8080
 docker compose --profile relay up relay traefik  # local relay + traefik (needs RELAY_ID/RELAY_TOKEN;
                                                  # create it as "dev", public ports 40000-40009)
+docker build -f Dockerfile.agent -t luanti-hosting-agent:dev .  # image for the relay-clients
 docker compose --profile agent up agent    # local agent (needs AGENT_ID/AGENT_TOKEN of a node behind "dev")
 scripts/e2e-relay.sh up                    # end-to-end check: relay, node, server; own compose project
 scripts/e2e-relay.sh down                  # ... and its cleanup

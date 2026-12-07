@@ -1,6 +1,6 @@
 # relay-client: a per-server tunnel container in place of the agent's tunnel
 
-Status: plan, not scheduled. Date: 2026-12-06.
+Status: built (2026-12-07). The current state is in [docs/architecture.md](../docs/architecture.md).
 
 ## Context
 

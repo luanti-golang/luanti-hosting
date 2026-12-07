@@ -1,9 +1,13 @@
-// Package tunnel is the agent's end of the relay tunnel, the only way players
-// reach a node. It dials the relay over mutual TLS (pinning the relay's
+// Package tunnel is the node's end of the relay tunnel, the only way players
+// reach a server. It dials the relay over mutual TLS (pinning the relay's
 // certificate), serves the HTTP streams the relay opens by piping them to the
 // servers' mtui, and carries game traffic over the UDP channel: one local UDP
 // socket per player session, talking to the server's engine. Everything is
 // outbound, so it works behind NAT.
+//
+// A relay-client sets Claim and speaks tunnel protocol v2: its tunnel serves
+// only the claimed servers. Without Claim the client speaks v1 and serves
+// every target, as the agent did before relay-clients.
 package tunnel
 
 import (
@@ -32,7 +36,10 @@ const (
 	stableAfter = 30 * time.Second
 )
 
-// Target is where the agent reaches one server: host:port of its engine
+// ErrRelayTooOld is the error of a v2 client whose relay speaks only v1.
+var ErrRelayTooOld = errors.New("relay too old for relay-client (tunnel v1)")
+
+// Target is where the client reaches one server: host:port of its engine
 // (UDP) and of its mtui (TCP).
 type Target struct {
 	Engine string
@@ -42,6 +49,10 @@ type Target struct {
 type Client struct {
 	cert *tls.Certificate
 	log  *logrus.Entry
+
+	// Claim names the servers the tunnel serves (protocol v2). Empty: v1,
+	// the whole node. Set before the first Apply.
+	Claim []string
 
 	// Timings; tests shorten them. Set before the first Apply.
 	Keepalive  time.Duration
@@ -56,6 +67,7 @@ type Client struct {
 	cancel   context.CancelFunc
 	done     chan struct{}
 	since    time.Time // zero while disconnected
+	lastErr  error     // why the last connection attempt failed or ended
 }
 
 // New creates a client that presents cert.
@@ -106,7 +118,7 @@ func (c *Client) Apply(relay *agentapi.DesiredRelay, targets map[string]Target) 
 func (c *Client) stop() {
 	c.mu.Lock()
 	cancel, done := c.cancel, c.done
-	c.cancel, c.done, c.endpoint, c.relayFP = nil, nil, "", ""
+	c.cancel, c.done, c.endpoint, c.relayFP, c.lastErr = nil, nil, "", "", nil
 	c.mu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -118,7 +130,23 @@ func (c *Client) stop() {
 // Close closes the tunnel.
 func (c *Client) Close() { c.stop() }
 
-// Info is the agent's view of the tunnel for the heartbeat.
+// State is the client's view of its tunnel.
+type State struct {
+	Connected bool
+	Since     time.Time // zero while disconnected
+	Err       error     // while disconnected: why the last attempt failed
+}
+
+func (c *Client) State() State {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.since.IsZero() {
+		return State{Connected: true, Since: c.since}
+	}
+	return State{Err: c.lastErr}
+}
+
+// Info is the client's view of the tunnel in the heartbeat's form.
 func (c *Client) Info() *agentapi.TunnelInfo {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -144,6 +172,9 @@ func (c *Client) run(ctx context.Context, endpoint, fp string) {
 		if ctx.Err() != nil {
 			return
 		}
+		c.mu.Lock()
+		c.lastErr = err
+		c.mu.Unlock()
 		if time.Since(start) > stableAfter {
 			backoff = 0
 		}
@@ -165,9 +196,13 @@ func (c *Client) run(ctx context.Context, endpoint, fp string) {
 
 // connect runs one tunnel connection until it breaks or ctx ends.
 func (c *Client) connect(ctx context.Context, endpoint, fp string) error {
+	var protos []string
+	if len(c.Claim) > 0 {
+		protos = []string{tunnelproto.ALPNv2}
+	}
 	d := &tls.Dialer{
 		NetDialer: &net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second},
-		Config:    tunnelproto.ClientTLSConfig(c.cert, fp),
+		Config:    tunnelproto.ClientTLSConfig(c.cert, fp, protos...),
 	}
 	raw, err := d.DialContext(ctx, "tcp", endpoint)
 	if err != nil {
@@ -175,11 +210,22 @@ func (c *Client) connect(ctx context.Context, endpoint, fp string) error {
 	}
 	conn := raw.(*tls.Conn)
 	defer conn.Close()
+	if len(protos) > 0 && conn.ConnectionState().NegotiatedProtocol != tunnelproto.ALPNv2 {
+		return ErrRelayTooOld
+	}
 	_ = conn.SetDeadline(time.Now().Add(dialTimeout))
 	hello, err := tunnelproto.ReadHello(conn)
 	if err != nil {
 		// a relay that does not know our certificate yet closes here
 		return fmt.Errorf("%w (the relay may not know this node's certificate yet)", err)
+	}
+	if len(protos) > 0 {
+		if err = tunnelproto.WriteClaim(conn, c.Claim); err == nil {
+			err = tunnelproto.ReadClaimResult(conn)
+		}
+		if err != nil {
+			return err
+		}
 	}
 	_ = conn.SetDeadline(time.Time{})
 
@@ -201,7 +247,7 @@ func (c *Client) connect(ctx context.Context, endpoint, fp string) error {
 	l := &link{c: c, hello: hello, udp: udp, sessions: map[sessionKey]*udpSession{}}
 
 	c.mu.Lock()
-	c.since = time.Now()
+	c.since, c.lastErr = time.Now(), nil
 	c.mu.Unlock()
 	c.log.WithField("relay", endpoint).Info("relay tunnel connected")
 
@@ -356,7 +402,7 @@ func (l *link) readLoop() {
 }
 
 // session returns the player's session, opening a socket to the server's
-// engine for a new one. Nil for a server the agent does not run.
+// engine for a new one. Nil for a server the client does not serve.
 func (l *link) session(key sessionKey) *udpSession {
 	l.mu.Lock()
 	defer l.mu.Unlock()

@@ -9,6 +9,7 @@ import (
 	"github.com/luanti-hosting/luanti-hosting/agent"
 	"github.com/luanti-hosting/luanti-hosting/agent/docker"
 	"github.com/luanti-hosting/luanti-hosting/agentapi"
+	"github.com/luanti-hosting/luanti-hosting/relayclient"
 	"github.com/luanti-hosting/luanti-hosting/selfupdate"
 	"github.com/sirupsen/logrus"
 )
@@ -27,6 +28,13 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == selfupdate.Command {
 		if err := selfupdate.Main(ctx, os.Args[2:]); err != nil {
 			logrus.WithError(err).Fatal("self-update failed")
+		}
+		return
+	}
+	// the agent runs each server's relay-client from its own image with this command
+	if len(os.Args) > 1 && os.Args[1] == relayclient.Command {
+		if err := relayclient.Main(ctx); err != nil {
+			logrus.WithError(err).Fatal("relay-client failed")
 		}
 		return
 	}

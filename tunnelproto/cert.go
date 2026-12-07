@@ -1,7 +1,9 @@
-// Package tunnelproto is the shared wire format of the tunnel between an
-// agent and its relay: self-signed certificates pinned by fingerprint, the
-// TLS settings of both sides, the hello the relay sends after the handshake,
-// the header of each multiplexed stream and the authenticated UDP datagrams.
+// Package tunnelproto is the shared wire format of the tunnel between a node
+// (its relay-clients, or an old agent) and its relay: self-signed
+// certificates pinned by fingerprint, the TLS settings of both sides with the
+// protocol version negotiated by ALPN, the hello the relay sends after the
+// handshake, the claim a v2 client answers with, the header of each
+// multiplexed stream and the authenticated UDP datagrams.
 package tunnelproto
 
 import (
@@ -59,6 +61,20 @@ func GenerateCert(commonName string) (*tls.Certificate, error) {
 		return nil, err
 	}
 	return &tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, nil
+}
+
+// LoadCert reads the key and certificate LoadOrCreateCert wrote, without
+// creating them: the relay-client gets the node's file read-only.
+func LoadCert(path string) (*tls.Certificate, string, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, "", err
+	}
+	cert, err := tls.X509KeyPair(b, b)
+	if err != nil {
+		return nil, "", fmt.Errorf("corrupt tunnel key file %s: %w", path, err)
+	}
+	return &cert, Fingerprint(cert.Certificate[0]), nil
 }
 
 // LoadOrCreateCert reads the key and certificate from path (one PEM file with
@@ -124,10 +140,12 @@ func peerFingerprint(rawCerts [][]byte) (string, error) {
 
 // ServerTLSConfig is the relay's side: TLS 1.3, a client certificate is
 // required, and accept decides by its fingerprint whether the agent may connect.
-// The relay looks the node up again by fingerprint after the handshake.
+// The relay looks the node up again by fingerprint after the handshake. It
+// offers both protocol versions; a client that offers none gets v1.
 func ServerTLSConfig(cert *tls.Certificate, accept func(fingerprint string) error) *tls.Config {
 	return &tls.Config{
 		MinVersion:   tls.VersionTLS13,
+		NextProtos:   []string{ALPNv2, ALPNv1},
 		Certificates: []tls.Certificate{*cert},
 		ClientAuth:   tls.RequireAnyClientCert,
 		VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
@@ -142,10 +160,12 @@ func ServerTLSConfig(cert *tls.Certificate, accept func(fingerprint string) erro
 
 // ClientTLSConfig is the agent's side: TLS 1.3 with its own certificate, and
 // the relay is accepted only if its certificate has the pinned fingerprint.
-func ClientTLSConfig(cert *tls.Certificate, relayFingerprint string) *tls.Config {
+// protos are the protocol versions offered through ALPN; none means v1.
+func ClientTLSConfig(cert *tls.Certificate, relayFingerprint string, protos ...string) *tls.Config {
 	want := NormalizeFingerprint(relayFingerprint)
 	return &tls.Config{
 		MinVersion:   tls.VersionTLS13,
+		NextProtos:   protos,
 		Certificates: []tls.Certificate{*cert},
 		// the chain is not checked against a CA: the pinned fingerprint is the trust
 		InsecureSkipVerify: true,

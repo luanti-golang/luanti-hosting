@@ -44,8 +44,6 @@ func (d *contractDocker) EnsureNetwork(_ context.Context, name string) error {
 	return nil
 }
 
-func (d *contractDocker) ConnectContainer(context.Context, string, string) error { return nil }
-
 func (d *contractDocker) hasNetwork() bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()

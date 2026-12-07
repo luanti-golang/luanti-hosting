@@ -4,9 +4,6 @@ import (
 	"errors"
 	"os"
 	"time"
-
-	"github.com/luanti-hosting/luanti-hosting/agent/tunnel"
-	"github.com/luanti-hosting/luanti-hosting/agentapi"
 )
 
 type Config struct {
@@ -23,14 +20,13 @@ type Config struct {
 	MtuiFeatures  string // ENABLE_FEATURES passed to mtui
 	ProvisionGame string // PROVISION_GAME passed to mtui: git url of the game it installs
 
-	// Container is the agent's own container (name or id), which it attaches
-	// to the luanti network to reach engines and mtuis by name. Empty skips
-	// that, e.g. in tests that run the agent outside docker.
+	// Container is the agent's own container (name or id): the one a
+	// self-update replaces, and whose image runs the relay-clients unless
+	// RelayClientImage is set. Empty in tests that run the agent outside docker.
 	Container string
-	// TunnelTarget overrides where the tunnel reaches a server; for tests.
-	TunnelTarget func(s *agentapi.DesiredServer) tunnel.Target
-	// TunnelTimings adjusts the tunnel client's timings; for tests.
-	TunnelTimings func(*tunnel.Client)
+	// RelayClientImage runs the servers' relay-clients (RELAY_CLIENT_IMAGE).
+	// Empty: the image id of the agent's own container.
+	RelayClientImage string
 
 	// SelfUpdate lets the agent replace its own container when the manager
 	// names a new version (SELF_UPDATE=false turns it off).
@@ -62,6 +58,7 @@ func ConfigFromEnv() (*Config, error) {
 		AgentToken:        os.Getenv("AGENT_TOKEN"),
 		DataDir:           envOr("DATA_DIR", "/data"),
 		Container:         os.Getenv("AGENT_CONTAINER"),
+		RelayClientImage:  os.Getenv("RELAY_CLIENT_IMAGE"),
 		PollInterval:      10 * time.Second,
 		HeartbeatInterval: 15 * time.Second,
 		EngineImage:       envOr("ENGINE_IMAGE", "ghcr.io/luanti-org/luanti"),

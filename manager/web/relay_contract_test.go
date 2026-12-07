@@ -10,13 +10,15 @@ import (
 	"time"
 
 	"github.com/luanti-hosting/luanti-hosting/agent"
-	"github.com/luanti-hosting/luanti-hosting/agent/tunnel"
+	"github.com/luanti-hosting/luanti-hosting/agent/reconcile"
 	"github.com/luanti-hosting/luanti-hosting/manager/core"
 	"github.com/luanti-hosting/luanti-hosting/manager/testutil"
 	"github.com/luanti-hosting/luanti-hosting/manager/types"
 	"github.com/luanti-hosting/luanti-hosting/manager/web"
 	"github.com/luanti-hosting/luanti-hosting/relay"
 	"github.com/luanti-hosting/luanti-hosting/relay/updater"
+	"github.com/luanti-hosting/luanti-hosting/relayclient"
+	"github.com/luanti-hosting/luanti-hosting/relayclient/tunnel"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -127,8 +129,9 @@ func TestRelayContract(t *testing.T) {
 	assert.FileExists(t, updater.HealthPath(cfg.DataDir))
 }
 
-// TestRelayedNodeContract runs the manager, a real relay and a real agent:
-// the agent's certificate reaches the relay through the manager, the tunnel
+// TestRelayedNodeContract runs the manager, a real relay, a real agent and a
+// real relay-client: the agent's certificate reaches the relay through the
+// manager, the server's route reaches the relay, the relay-client's tunnel
 // comes up and the relay's report marks the node connected.
 func TestRelayedNodeContract(t *testing.T) {
 	repos := testutil.SetupRepos(t)
@@ -162,17 +165,37 @@ func TestRelayedNodeContract(t *testing.T) {
 			PollInterval: 20 * time.Millisecond, HeartbeatInterval: 20 * time.Millisecond,
 		}, "1.0").Run(ctx))
 	})
+	agentDir := t.TempDir()
 	wg.Go(func() {
 		assert.NoError(t, agent.New(&agent.Config{
-			ManagerURL: srv.URL, AgentID: node.ID, AgentToken: agentToken, DataDir: t.TempDir(),
-			TunnelTimings: func(tc *tunnel.Client) {
-				tc.MinBackoff = 20 * time.Millisecond
-				tc.MaxBackoff = 50 * time.Millisecond
-			},
-			PollInterval: 20 * time.Millisecond, HeartbeatInterval: 20 * time.Millisecond,
+			ManagerURL: srv.URL, AgentID: node.ID, AgentToken: agentToken, DataDir: agentDir,
+			RelayClientImage: "sha256:agent",
+			PollInterval:     20 * time.Millisecond, HeartbeatInterval: 20 * time.Millisecond,
 		}, "1.0", &contractDocker{}).Run(ctx))
 	})
 	defer func() { cancel(); wg.Wait() }()
+
+	// a server on the node: the agent configures its relay-client, which
+	// runs here instead of in a container
+	require.Eventually(t, func() bool {
+		n, err := repos.NodeRepo.GetByID(node.ID)
+		require.NoError(t, err)
+		return n.State == types.NodeStateOnline
+	}, 10*time.Second, 20*time.Millisecond)
+	admin, err := c.CreateUser("boss", "", "", types.UserTypeLocal)
+	require.NoError(t, err)
+	s, err := c.CreateServer(admin.ID, admin.Name, &core.ServerCreate{Name: "world", DNSName: "world", NodeID: node.ID, EngineVersion: "5.12.0", UIVersion: "1.80"})
+	require.NoError(t, err)
+	rc := &relayclient.Runner{
+		Dir:          reconcile.New(&reconcile.Config{DataDir: agentDir}, nil).RelayClientDir(s.ID),
+		KeyFile:      agent.TunnelKeyPath(agentDir),
+		PollInterval: 20 * time.Millisecond, StatusInterval: 100 * time.Millisecond,
+		Timings: func(tc *tunnel.Client) {
+			tc.MinBackoff = 20 * time.Millisecond
+			tc.MaxBackoff = 50 * time.Millisecond
+		},
+	}
+	wg.Go(func() { rc.Run(ctx) })
 
 	assert.Eventually(t, func() bool {
 		n, err := repos.NodeRepo.GetByID(node.ID)

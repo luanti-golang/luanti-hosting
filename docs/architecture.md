@@ -8,14 +8,14 @@ three programs, built from one Go module into three images:
 | component | runs on | role |
 |---|---|---|
 | **manager** (`cmd/manager`, `manager/`) | one host, with PostgreSQL | web UI, user and admin API, source of the desired state for every agent and relay, DNS |
-| **agent** (`cmd/agent`, `agent/`) | every node (an admin's docker host) | runs the servers' containers, opens the tunnel to its relay |
+| **agent** (`cmd/agent`, `agent/`, `relayclient/`) | every node (an admin's docker host) | runs the servers' containers, among them one **relay-client** per server (the same image) that holds the server's tunnel to the relay |
 | **relay** (`cmd/relay`, `relay/`) | a host with a public IP, next to Traefik | the only public entry point: forwards game traffic (UDP) and mtui (HTTPS) through the tunnel to the node |
 
 Shared packages:
 - `agentapi/`: the REST DTOs and protocol versions of the manager ↔ agent and manager ↔ relay APIs.
   The three binaries share it, so the contract cannot drift.
-- `tunnelproto/`: the wire format of the agent ↔ relay tunnel (stream headers, UDP datagram layout
-  and MAC, self-signed certificates, fingerprint pinning).
+- `tunnelproto/`: the wire format of the node ↔ relay tunnel (versions by ALPN, claims, stream
+  headers, UDP datagram layout and MAC, self-signed certificates, fingerprint pinning).
 - `selfupdate/`: replaces the agent's or relay's container with a newer image through a helper
   container, with rollback (see [Updates](#updates)).
 
@@ -28,8 +28,9 @@ Shared packages:
   changes are picked up quickly. Updates work the same way: the manager names a version, and agents
   and relays replace their own containers.
 - **Every node is behind a relay.** Players and browsers never connect to a node. Nodes publish no
-  ports, so they can sit behind NAT, carrier-grade NAT or a closed firewall. The agent dials out to
-  its relay, and all traffic comes back through that tunnel.
+  ports, so they can sit behind NAT, carrier-grade NAT or a closed firewall. Each server's
+  relay-client dials out to the node's relay, and all traffic comes back through that tunnel. The
+  agent itself is not in the data path, so it can restart or update while players play.
 - **Roles.** ADMIN registers and manages nodes and relays and sees all servers and users. USER
   creates, changes and deletes only their own servers, on one of the admin-provided nodes (or auto).
   Users cannot own nodes or relays.
@@ -122,10 +123,17 @@ The manager shows this command when an admin creates a node. The agent uses the 
 - **Lifecycle:** registers on first start and saves its secret to `/data/agent/credentials.json`
   (skipping registration when the file exists). Then two loops: a heartbeat every 15 s (versions,
   free disk, managed containers, tunnel certificate fingerprint, tunnel status) and a reconcile loop
-  that polls the desired state every 10 s, or immediately when the revision changes.
+  that polls the desired state every 10 s, or immediately when the revision changes. The tunnel
+  status sums up the relay-clients' `status.json`: connected while every server's relay-client is
+  connected and has written its status in the last 45 s.
+- **Tunnel certificate:** the agent creates the node's key on first start
+  (`/data/agent/tunnel.key`) and reports its fingerprint; it never opens a tunnel itself.
 - **Node bootstrap** (idempotent, part of reconcile): creates the docker network `luanti` (IPv6
-  where possible) and attaches the agent's own container to it (`AGENT_CONTAINER`, default its
-  hostname), so the tunnel reaches every engine and mtui by container name.
+  where possible), on which every server's containers reach each other by name. The agent itself
+  does not join it. It also finds the image of the relay-clients: `RELAY_CLIENT_IMAGE`, or else the
+  image id (`sha256:…`) of its own container (`AGENT_CONTAINER`, default its hostname). An id is
+  present locally and cannot drift like a tag; until the image is known, servers report
+  `ERROR("relay-client image unknown: set RELAY_CLIENT_IMAGE")`.
 - **Per server** (labels `luanti-hosting.server-id={id}`, `luanti-hosting.managed=true`):
   - **Files:** `/data/servers/{id}/world/`, owned by uid 30000 (the engine image's user), with a
     templated `minetest.conf` (server name, admin, `server_address = {fqdn}`, the mtui mod settings)
@@ -143,22 +151,35 @@ The manager shows this command when an admin creates a node. The agent uses the 
     `PROVISION_GAME` (default minetest_game) on first start. The mod reaches mtui at
     `http://mtui-{shortid}:8080`; the agent writes that URL, the shared key (`mtui_mod_key`) and
     `secure.http_mods` into `minetest.conf`.
+  - **`relay-client-{shortid}`:** the agent image with the command `relay-client`, on the `luanti`
+    network. It mounts `/data/servers/{id}/relay-client/` at `/relay-client` and the node's
+    `tunnel.key` read-only, and gets no docker socket and no manager credentials. The agent writes
+    `desired.json` there (`{server_id, relay: {endpoint, cert_fingerprint}, engine, ui}`, only when
+    it changed, atomically); the relay-client polls it every 2 s and keeps one tunnel to the relay
+    for its server (see [Tunnel](#tunnel)), proxying HTTP streams to `mtui-{shortid}:8080` and UDP
+    sessions to `engine-{shortid}:{port}`. It writes `status.json` (`{connected, since, error,
+    updated}`) on change and every 15 s. It is created right after mtui, before the engine exists,
+    so mtui is reachable during `SETUP`. Without a relay in the desired state it keeps its tunnel
+    closed.
   - **Upgrades:** each container carries a hash of its spec (label `luanti-hosting.spec`). A changed
     spec pulls the new image first and then recreates the container, so an image that cannot be
     pulled leaves the old one running. The world stays on disk. A container stopped by hand is
-    started again.
+    started again. The relay-client's hash takes `relay-client-rev-{relayclient.Revision}` in place
+    of its image, so a new agent image alone does not recreate it (see [Updates](#updates)); the
+    node's certificate fingerprint is part of its spec, so a new key does.
   - **Restarting from mtui:** mtui asks the engine to shut down through the mod and docker's restart
     policy brings it back.
-- **Removal:** stops and removes the server's containers. With `purge_data` the world dir is
+- **Removal:** stops and removes the server's containers, its relay-client included. With `purge_data` the world dir is
   deleted, otherwise moved to `/data/trash/{id}-{ts}`.
 - **Status:** `SETUP`, `RUNNING`, `STARTING`, `ERROR(msg)` or `REMOVED`, derived from the engine
   container (state, exit code, restart count). mtui's state is reported separately, so a broken mtui
   does not mark the game server as down.
 - **Proxies:** `http_proxy`/`https_proxy`/`no_proxy` (both cases) are passed on to the engine and
-  mtui; the engine gets `mtui-{shortid}` appended to `no_proxy`.
+  mtui; the engine gets `mtui-{shortid}` appended to `no_proxy`. The relay-client opens only raw TCP
+  and UDP connections and gets none, so a proxy change does not recreate it.
 - **Self-update:** a third loop asks the manager every minute which version to run and replaces the
-  agent's own container through a helper (see [Updates](#updates)). The engines and mtuis keep
-  running. `SELF_UPDATE=false` turns it off.
+  agent's own container through a helper (see [Updates](#updates)). The engines, mtuis and
+  relay-clients keep running, and so does game traffic. `SELF_UPDATE=false` turns it off.
 
 ## Relay
 
@@ -190,7 +211,8 @@ that cap keeps its wider range and may only shrink it), `TCP+UDP 7400` (tunnel),
   [Relay behind an existing Traefik](#relay-behind-an-existing-traefik). With a Traefik in docker,
   the relay can also join its docker network and publish its ports, see
   [Relay on Traefik's docker network](#relay-on-traefiks-docker-network).
-- **Status:** per node whether the tunnel is connected, since when, and bytes transferred; per route
+- **Status:** per node whether any of its tunnels is connected, since when (the oldest), and bytes
+  transferred over all of them; per route
   OK or `ERROR(msg)` (e.g. a port already taken on the host).
 - **Updater** (`relay updater`, the same image): the relay faces the internet, so it gets no docker
   socket. The updater has the socket, but no network (`network_mode: none`) and no credentials. They
@@ -287,27 +309,43 @@ token rotation with the new options produces a matching file.
 
 ## Tunnel
 
-The agent dials the relay's tunnel port and keeps the connection open, reconnecting with backoff.
+Each server's relay-client dials the relay's tunnel port and keeps the connection open, reconnecting
+with backoff. All relay-clients of a node present the node's certificate, so one node holds one
+tunnel per server.
 
+- **Versions:** negotiated through TLS ALPN. The relay offers `lht/2` and `lht/1`. A relay-client
+  offers `lht/2` and, after the hello, writes a **claim**: `version(1) count(1) [len(1)
+  server_id]...`, one id for its server. The relay accepts it only if every claimed server is routed
+  to that node in its desired state (a UDP or HTTP route) and answers with one result byte; a
+  rejected claim closes the connection. A client that offers nothing (an agent from before
+  relay-clients) gets v1: one tunnel that serves the whole node. A relay-client whose relay offers
+  no protocol (a relay from before v2) reports `relay too old for relay-client (tunnel v1)` and
+  retries.
+- **Routing at the relay:** traffic for a server goes to the tunnel that claimed it, else to the
+  node's v1 tunnel. A new claim for a server replaces the older connection (a reconnect).
+  Datagrams from a v2 tunnel count only for its claimed servers. A claim closes when its server
+  leaves the node; every tunnel of a node closes when the node is removed or its fingerprint
+  changes.
 - **Authentication:** TLS 1.3 with mutual authentication and self-signed certificates (ECDSA P-256)
   pinned through the manager, so no public CA is involved. Each side generates its certificate on
   first start (`/data/agent/tunnel.key`, `/data/relay/tunnel.key`) and reports its SHA-256
-  fingerprint to the manager. The agent gets the relay's fingerprint in its desired state; the relay
+  fingerprint to the manager. The agent gets the relay's fingerprint in its desired state and passes
+  it to its relay-clients; the relay
   gets the fingerprints of its assigned nodes and accepts a client only if its certificate matches
   one of them, which also identifies the node. If a key is regenerated, the new fingerprint reaches
   the other side through the manager within a poll interval.
 - **HTTP:** after the TLS handshake the relay writes a hello (magic `LHT`, version, a random 8-byte
   connection id, a random 32-byte UDP key), then yamux starts with the relay opening streams. Each
-  stream starts with a header naming the server (`version kind len server_id`); the agent answers
-  with one result byte (OK, unknown server, dial failed) and pipes the stream to
+  stream starts with a header naming the server (`version kind len server_id`); the relay-client
+  answers with one result byte (OK, unknown server, dial failed) and pipes the stream to
   `mtui-{shortid}:8080`.
 - **UDP:** game datagrams use a separate UDP channel on the same port, so a lost packet never holds
   up the ones behind it. Layout: `type(1) conn_id(8) seq(8) [session(4) len(1) server_id payload]
   mac(16)`, with a truncated HMAC-SHA256 keyed with the connection's key. The type carries the
-  direction, so datagrams cannot be reflected. The agent keeps the NAT mapping open with a keepalive
-  every 15 s; a new MAC-valid source address replaces the old one only with a higher `seq`, so a
-  replayed datagram cannot redirect traffic. The agent keeps one local socket per session and sends
-  the payload to `engine-{shortid}:{port}`. Datagrams are authenticated but not encrypted, like the
+  direction, so datagrams cannot be reflected. The relay-client keeps the NAT mapping open with a
+  keepalive every 15 s; a new MAC-valid source address replaces the old one only with a higher
+  `seq`, so a replayed datagram cannot redirect traffic. The relay-client keeps one local socket per
+  session and sends the payload to `engine-{shortid}:{port}`. Datagrams are authenticated but not encrypted, like the
   Luanti protocol itself.
 
 ## Updates
@@ -341,6 +379,15 @@ files start at the global version.
   helper killed half way picks up where it stopped (an existing `{name}-old` and a successor are
   recognized). The helper's flags are a contract between releases: an old version starts the new
   version's helper.
+- **Relay-clients:** an agent update does not touch them: their spec hash follows
+  `relayclient.Revision`, not the image, so the players stay connected. A relay-client is recreated
+  (with the agent's current image, cutting off that server's players once) only when the Revision
+  is bumped, which a release does whenever the relay-client's behaviour changes, or when its spec
+  changes otherwise. Relay-client code changed without a bump reaches a server only when its
+  relay-client is recreated for another reason.
+- **Migration to relay-clients:** the first agent with relay-clients creates them on its first
+  reconcile; the old agent's node-wide v1 tunnel ends with its container and the claims take over,
+  so players reconnect once. Relay-clients need a v2 relay, one more reason relays go first.
 - **Order:** the manager first, then relays, then agents (see [Protocols](#protocols)). Updates follow
   version *names*: a moving tag like `latest` is not pulled again while it stays the same name, so
   use fixed tags or digests.
@@ -374,9 +421,10 @@ update endpoints are outside this check and must never change incompatibly:
 | GET | `/api/agent/update` | agent bearer | `{version}` |
 | GET | `/api/relay/update` | relay bearer | `{version}` |
 
-The tunnel has a version of its own (`tunnelproto.Version`, in the hello and every stream header),
-fixed at 1 so far. When it changes, the agent will offer its versions through TLS ALPN and the relay
-pick one; an agent that offers none speaks 1. That is why relays are updated before agents.
+The tunnel has versions of its own, negotiated through TLS ALPN (see [Tunnel](#tunnel)): a client
+that offers none speaks 1, a relay-client offers `lht/2`. The relay serves both, which is why
+relays are updated before agents. The hello and stream headers still carry
+`tunnelproto.Version` 1.
 
 **Agent** (`agentapi.ProtocolVersion`):
 
@@ -408,12 +456,13 @@ one talking to an older manager, gets the heartbeat's source address recorded in
 
 **Moving a node to another relay:** the manager allocates new ports on the new relay, bumps the
 node's and both relays' revisions and points the servers' DNS at the new relay. The new relay opens
-listeners and Traefik routers, the old one drops them, and the agent dials the new relay and
-recreates each engine on its new port. Players' saved addresses change. There is no direct access to
+listeners and Traefik routers, the old one drops them, the agent points the relay-clients at the
+new relay and recreates each engine on its new port. Players' saved addresses change. There is no direct access to
 move back to.
 
-**Ordering:** the agent reports its certificate in its first heartbeat, and the relay rejects it
-until its desired state has caught up; both sides converge within one or two poll intervals. A relay
+**Ordering:** the agent reports its certificate in its first heartbeat, and the relay rejects the
+node's relay-clients until its desired state has caught up (and a claim until the server's route
+has arrived); both sides converge within one or two poll intervals. A relay
 going OFFLINE changes no desired state: its servers show "relay offline" and nothing fails over.
 
 ## Configuration
@@ -421,7 +470,8 @@ going OFFLINE changes no desired state: its servers show "relay offline" and not
 | component | env vars |
 |---|---|
 | manager | `BASEURL`, `JWT_KEY`, `COOKIE_SECURE`, `WEBDEV`, `ADMIN_USERS`, `TRUST_PROXY`, `SERVER_CREATE_ADMIN_ONLY`, `DEFAULT_ENGINE_VERSION`, `DEFAULT_UI_VERSION`, `GITHUB_CLIENTID/SECRET`, `DISCORD_CLIENTID/SECRET`, `CDB_CLIENTID/SECRET`, `DNS_PROVIDER` (hetzner\|none), `HETZNER_DNS_TOKEN`, `HETZNER_ZONE_NAME`, `SERVER_DOMAIN_SUFFIX`, `AGENT_IMAGE`, `RELAY_IMAGE`, `ACME_EMAIL`, `PG*`, `LOGLEVEL` |
-| agent | `MANAGER_URL`, `AGENT_ID`, `AGENT_TOKEN`, `DATA_DIR`, `AGENT_CONTAINER`, `POLL_INTERVAL`, `ENGINE_IMAGE`, `UI_IMAGE`, `MTUI_FEATURES`, `PROVISION_GAME`, `SELF_UPDATE`, proxy vars, `LOGLEVEL` |
+| agent | `MANAGER_URL`, `AGENT_ID`, `AGENT_TOKEN`, `DATA_DIR`, `AGENT_CONTAINER`, `RELAY_CLIENT_IMAGE`, `POLL_INTERVAL`, `ENGINE_IMAGE`, `UI_IMAGE`, `MTUI_FEATURES`, `PROVISION_GAME`, `SELF_UPDATE`, proxy vars, `LOGLEVEL` |
+| relay-client | set by the agent: `CONFIG_DIR`, `TUNNEL_KEY`, `TUNNEL_CERT_FINGERPRINT` |
 | relay | `MANAGER_URL`, `RELAY_ID`, `RELAY_TOKEN`, `DATA_DIR`, `PUBLIC_IPV4/6`, `IP_DISCOVERY`, `TUNNEL_PORT`, `HTTP_LISTEN`, `TRAEFIK_LISTEN`, `TRAEFIK_FILE`, `TRAEFIK_ENTRYPOINT`, `TRAEFIK_CERTRESOLVER`, `TRAEFIK_BACKEND_URL`, `POLL_INTERVAL`, `LOGLEVEL` |
 | relay updater | `DATA_DIR`, `RELAY_CONTAINER`, `UPDATER_CONTAINER` (default: its hostname), `LOGLEVEL` |
 
@@ -430,7 +480,7 @@ Traefik is configured by flags in the generated compose file.
 ## Trade-offs
 
 - **The relay is a single point of failure** for the servers behind it; there is no failover.
-- **Player IPs are lost:** the engine sees every player coming from the agent, so Luanti IP bans and
+- **Player IPs are lost:** the engine sees every player coming from its relay-client, so Luanti IP bans and
   per-IP limits do not work. mtui still gets the real IP from `X-Forwarded-For`.
 - **TLS ends twice:** Traefik decrypts mtui traffic and the relay re-encrypts it into the tunnel, so
   the relay host sees mtui traffic in clear text and must be trusted like the manager.
@@ -438,9 +488,14 @@ Traefik is configured by flags in the generated compose file.
   bandwidth limit how many players it can carry. Even a single-host setup needs a relay (it can run on
   the node itself, see `docker-compose.yml`).
 - **No mtui without a domain suffix.**
-- **Updates interrupt play:** an agent update drops its tunnel for a few seconds, so the players on
-  that node are disconnected; a relay update interrupts every server behind it. There is no
-  maintenance window yet.
+- **Some updates interrupt play:** an agent update does not, but a relay update interrupts every
+  server behind it, and a relay-client recreated for a new Revision disconnects that server's
+  players. There is no maintenance window yet.
+- **Three containers per server:** each relay-client keeps its own TLS connection and keepalive to
+  the relay, which grows linearly with the servers. All of a node's relay-clients hold the node's
+  private tunnel key (read-only); it is mounted into nothing else.
+- **The agent sees relay-clients only through files:** a `status.json` older than 45 s counts as
+  disconnected.
 - **Swapped containers drift from their compose file:** an updated relay container runs a newer
   image than the compose file names; `docker compose up` would recreate it with the old one.
 
@@ -449,15 +504,20 @@ Traefik is configured by flags in the generated compose file.
 - `docker compose run --rm integration-test`: unit and DB tests against postgres (DB tests skip
   unless `PGHOST` is set). They cover repos, port allocation, tokens, desired-state assembly, the
   reconcile planner with a fake docker client, Traefik config, `tunnelproto` framing and MACs, and
-  API contracts (the real manager router against the real agent and relay clients).
-- In-process tunnel tests: a real relay and agent tunnel client against UDP echo and HTTP servers,
-  including WebSockets, reconnects, rejected certificates, forged datagrams and key rotation.
+  API contracts (the real manager router against the real agent and relay clients, and a node
+  whose relay-client's tunnel comes up through a real relay).
+- In-process tunnel tests: a real relay and tunnel client against UDP echo and HTTP servers,
+  including WebSockets, reconnects, rejected certificates, forged datagrams and key rotation; v2
+  claims next to and instead of a v1 tunnel, rejected claims, a relay too old for v2; the
+  relay-client following `desired.json` and reporting in `status.json`.
 - `go test -tags e2e ./agent/reconcile/`: the reconciler against the real docker daemon and images
   (see `e2e_test.go` for how to run it).
 - `go test -tags e2e ./selfupdate/`: container swaps against the real docker daemon: success,
   rollback, host networking, and the full flow through a helper built from the relay binary.
 - `scripts/e2e-relay.sh up|down`: end to end in its own compose project: relay, Traefik, a node and a
-  server; checks a Luanti client handshake through `localhost:{port}` and mtui through Traefik.
+  server; checks a Luanti client handshake through `localhost:{port}`, mtui through Traefik, that the
+  relay-client runs, and that a game session survives `docker restart` of the agent. The agent
+  runs from source there, so the script builds an agent image for the relay-clients.
 
 ## Not yet built
 

@@ -28,8 +28,9 @@ func (a *Agent) SetUpdater(c *selfupdate.Controller) {
 }
 
 // updateLoop asks the manager for the wanted version and updates the agent's
-// container to it. The engines and mtuis keep running meanwhile; the tunnel
-// is down for the seconds the new agent takes to start.
+// container to it. The engines, mtuis and relay-clients keep running
+// meanwhile, and so does game traffic: the new agent keeps the relay-clients
+// unless their Revision changed.
 func (a *Agent) updateLoop(ctx context.Context) {
 	// the first check waits a little, so a fresh agent settles first
 	wait := min(10*time.Second, a.cfg.UpdateInterval)

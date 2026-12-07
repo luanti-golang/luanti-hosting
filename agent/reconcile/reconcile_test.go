@@ -2,6 +2,7 @@ package reconcile_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"github.com/luanti-hosting/luanti-hosting/agent/docker"
 	"github.com/luanti-hosting/luanti-hosting/agent/reconcile"
 	"github.com/luanti-hosting/luanti-hosting/agentapi"
+	"github.com/luanti-hosting/luanti-hosting/relayclient"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -86,8 +88,9 @@ func (f *fakeDocker) takeLog() []string {
 const serverID = "0b1e8a3c-5f2d-4c1e-9a7b-123456789abc"
 
 var (
-	engineName = reconcile.EngineName(serverID)
-	uiName     = reconcile.UIName(serverID)
+	engineName      = reconcile.EngineName(serverID)
+	uiName          = reconcile.UIName(serverID)
+	relayClientName = reconcile.RelayClientName(serverID)
 )
 
 func desired(engine string) *agentapi.DesiredState {
@@ -97,13 +100,25 @@ func desired(engine string) *agentapi.DesiredState {
 	}}}
 }
 
+// relayClientImage is what the agent's own container would run.
+const relayClientImage = "sha256:agent1"
+
+// tunnelKey creates the node's tunnel key file in dir, as the agent does at start.
+func tunnelKey(t *testing.T, dir string) string {
+	key := filepath.Join(dir, "agent", "tunnel.key")
+	require.NoError(t, os.MkdirAll(filepath.Dir(key), 0o700))
+	require.NoError(t, os.WriteFile(key, []byte("key"), 0o600))
+	return key
+}
+
 func setup(t *testing.T) (*reconcile.Reconciler, *fakeDocker, string) {
 	dir := t.TempDir()
 	f := newFake()
 	r := reconcile.New(&reconcile.Config{
 		DataDir: dir, EngineImage: "luanti", UIImage: "mtui", MtuiFeatures: "api,modmanagement",
-		ProvisionGame: "https://example.com/game",
+		ProvisionGame: "https://example.com/game", RelayClientImage: relayClientImage, TunnelKey: tunnelKey(t, dir),
 	}, f)
+	r.SetTunnelFingerprint("fp1")
 	return r, f, dir
 }
 
@@ -125,7 +140,10 @@ func TestFreshServerWaitsForGame(t *testing.T) {
 	assert.Equal(t, "install a game in mtui", st.Message)
 	assert.Nil(t, st.Engine)
 	assert.Equal(t, "running", st.UI.State)
-	assert.Equal(t, []string{"pull mtui:1.80", "run " + uiName + " mtui:1.80"}, f.takeLog())
+	assert.Equal(t, []string{
+		"pull mtui:1.80", "run " + uiName + " mtui:1.80",
+		"pull " + relayClientImage, "run " + relayClientName + " " + relayClientImage,
+	}, f.takeLog(), "the relay-client runs before the engine exists: mtui is reachable during SETUP")
 
 	// mtui: env, hostname for its mod url, no docker socket, served over https by the relay
 	ui := f.specs[uiName]
@@ -254,7 +272,7 @@ func TestRemove(t *testing.T) {
 		ds.Servers[0].PurgeData = purge
 		st := r.Apply(ctx, ds).Servers[0]
 		assert.Equal(t, agentapi.ServerRemoved, st.State)
-		assert.ElementsMatch(t, []string{"remove " + engineName, "remove " + uiName}, f.takeLog())
+		assert.ElementsMatch(t, []string{"remove " + engineName, "remove " + uiName, "remove " + relayClientName}, f.takeLog())
 		assert.NoDirExists(t, filepath.Join(dir, "servers", serverID))
 
 		trash, _ := filepath.Glob(filepath.Join(dir, "trash", serverID+"-*", "world", "game", "game.conf"))
@@ -283,7 +301,7 @@ func TestProxyEnv(t *testing.T) {
 	dir := t.TempDir()
 	f := newFake()
 	r := reconcile.New(&reconcile.Config{
-		DataDir: dir, EngineImage: "luanti", UIImage: "mtui",
+		DataDir: dir, EngineImage: "luanti", UIImage: "mtui", RelayClientImage: relayClientImage, TunnelKey: tunnelKey(t, dir),
 		Proxy: map[string]string{
 			"http_proxy":  "http://proxy:3128",
 			"HTTPS_PROXY": "http://proxy:3128",
@@ -307,6 +325,11 @@ func TestProxyEnv(t *testing.T) {
 		"http_proxy=http://proxy:3128",
 		"no_proxy=localhost,.internal," + uiName,
 	}, engine.Env)
+
+	// the relay-client opens raw connections only: a proxy change does not recreate it
+	for _, e := range f.specs[relayClientName].Env {
+		assert.NotContains(t, strings.ToLower(e), "proxy")
+	}
 }
 
 func TestNoProxyEnv(t *testing.T) {
@@ -317,4 +340,89 @@ func TestNoProxyEnv(t *testing.T) {
 	for _, e := range f.specs[uiName].Env {
 		assert.NotContains(t, strings.ToLower(e), "proxy")
 	}
+}
+
+func TestRelayClient(t *testing.T) {
+	r, f, dir := setup(t)
+	ctx := context.Background()
+	ds := desired("5.12.0")
+	ds.Relay = &agentapi.DesiredRelay{Endpoint: "relay.example:7400", CertFingerprint: "relayfp"}
+	st := r.Apply(ctx, ds).Servers[0]
+	assert.Equal(t, agentapi.ServerSetup, st.State)
+
+	// the container: agent image with the subcommand, its config dir and the
+	// node's key read-only, on the luanti network, no docker socket
+	rc := f.specs[relayClientName]
+	require.NotNil(t, rc)
+	cfgDir := filepath.Join(dir, "servers", serverID, "relay-client")
+	assert.Equal(t, r.RelayClientDir(serverID), cfgDir)
+	assert.Equal(t, relayClientImage, rc.Image)
+	assert.Equal(t, []string{"relay-client"}, rc.Cmd)
+	assert.Equal(t, []docker.Mount{
+		{Source: cfgDir, Target: "/relay-client"},
+		{Source: filepath.Join(dir, "agent", "tunnel.key"), Target: "/tunnel.key", ReadOnly: true},
+	}, rc.Mounts)
+	assert.Contains(t, rc.Env, "TUNNEL_CERT_FINGERPRINT=fp1")
+	assert.Equal(t, "luanti", rc.Network)
+	assert.Equal(t, reconcile.RoleRelayClient, rc.Labels[docker.LabelRole])
+	assert.Equal(t, serverID, rc.Labels[docker.LabelServerID])
+	assert.Empty(t, rc.User, "the image's user (root) reads the key")
+
+	// its desired state: the server, the relay and where engine and mtui listen
+	readDesired := func() *relayclient.Desired {
+		b, err := os.ReadFile(filepath.Join(cfgDir, "desired.json"))
+		require.NoError(t, err)
+		d := &relayclient.Desired{}
+		require.NoError(t, json.Unmarshal(b, d))
+		return d
+	}
+	assert.Equal(t, &relayclient.Desired{
+		ServerID: serverID, Relay: ds.Relay, Engine: engineName + ":30001", UI: uiName + ":8080",
+	}, readDesired())
+	f.takeLog()
+
+	// a new relay only rewrites the file: the relay-client follows it by itself
+	ds.Relay = &agentapi.DesiredRelay{Endpoint: "other.example:7400", CertFingerprint: "otherfp"}
+	r.Apply(ctx, ds)
+	assert.Equal(t, "other.example:7400", readDesired().Relay.Endpoint)
+	assert.Empty(t, f.takeLog())
+	// no relay: the relay-client keeps its tunnel closed
+	ds.Relay = nil
+	r.Apply(ctx, ds)
+	assert.Nil(t, readDesired().Relay)
+
+	// an agent update brings a new image: the relay-client keeps running
+	r.SetRelayClientImage("sha256:agent2")
+	r.Apply(ctx, ds)
+	assert.Empty(t, f.takeLog(), "not recreated for a new agent image")
+
+	// a new tunnel key: recreated, with the new image
+	r.SetTunnelFingerprint("fp2")
+	r.Apply(ctx, ds)
+	assert.Equal(t, []string{"pull sha256:agent2", "remove " + relayClientName, "run " + relayClientName + " sha256:agent2"}, f.takeLog())
+
+	// a stopped relay-client is started again
+	f.containers[relayClientName].State = "exited"
+	r.Apply(ctx, ds)
+	assert.Equal(t, []string{"start " + relayClientName}, f.takeLog())
+}
+
+func TestRelayClientPrerequisites(t *testing.T) {
+	r, f, dir := setup(t)
+	ctx := context.Background()
+
+	// the agent could not find out its own image
+	r.SetRelayClientImage("")
+	st := r.Apply(ctx, desired("5.12.0")).Servers[0]
+	assert.Equal(t, agentapi.ServerError, st.State)
+	assert.Equal(t, "relay-client image unknown: set RELAY_CLIENT_IMAGE", st.Message)
+	assert.Nil(t, f.containers[relayClientName])
+
+	// no tunnel key: not mounted, or docker would create a directory in its place
+	r.SetRelayClientImage(relayClientImage)
+	require.NoError(t, os.Remove(filepath.Join(dir, "agent", "tunnel.key")))
+	st = r.Apply(ctx, desired("5.12.0")).Servers[0]
+	assert.Equal(t, agentapi.ServerError, st.State)
+	assert.Contains(t, st.Message, "tunnel key")
+	assert.Nil(t, f.containers[relayClientName])
 }

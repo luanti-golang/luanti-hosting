@@ -292,6 +292,7 @@ func (r *Relay) apply(ds *agentapi.RelayDesiredState) *agentapi.RelayStatusRepor
 		tunnelErr = r.tunnelErr
 	}
 	r.tunnel.SetNodes(ds.Nodes)
+	r.tunnel.SetServers(routedServers(ds))
 	routes := r.udp.Apply(ds.UDPRoutes)
 	r.proxy.SetRoutes(ds.HTTPRoutes)
 	if err := r.traefik.SetRoutes(ds.HTTPRoutes); err != nil {
@@ -324,6 +325,19 @@ func (r *Relay) apply(ds *agentapi.RelayDesiredState) *agentapi.RelayStatusRepor
 		Nodes:           r.tunnel.Status(),
 		Routes:          routes,
 	}
+}
+
+// routedServers maps every server with a route to the node it runs on: the
+// servers a node's relay-clients may claim.
+func routedServers(ds *agentapi.RelayDesiredState) map[string]string {
+	m := map[string]string{}
+	for _, rt := range ds.UDPRoutes {
+		m[rt.ServerID] = rt.NodeID
+	}
+	for _, rt := range ds.HTTPRoutes {
+		m[rt.ServerID] = rt.NodeID
+	}
+	return m
 }
 
 // ensureTunnel (re)opens the tunnel endpoint when the wanted port changed or

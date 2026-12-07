@@ -21,7 +21,7 @@ func testServer() *agentapi.DesiredServer {
 func TestSpecHashesStable(t *testing.T) {
 	r := New(&Config{DataDir: "/data", EngineImage: "luanti", UIImage: "mtui", MtuiFeatures: "api", ProvisionGame: "https://example.com/game"}, nil)
 	assert.Equal(t, "2c9861f71b3b654f", specHash(r.engineSpec(testServer())))
-	assert.Equal(t, "ea1351588281bf0d", specHash(r.uiSpec(testServer())))
+	assert.Equal(t, "5b19d54668b7812a", specHash(r.uiSpec(testServer())))
 }
 
 // TestRelayClientHash: the relay-client's hash follows the Revision, not the image.

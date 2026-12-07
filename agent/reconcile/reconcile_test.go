@@ -157,6 +157,8 @@ func TestFreshServerWaitsForGame(t *testing.T) {
 	assert.Contains(t, ui.Env, "PROVISION_GAME=https://example.com/game")
 	assert.Contains(t, ui.Env, "INSTALL_MTUI_MOD=true")
 	assert.Contains(t, ui.Env, "TAIL_ENGINE_LOGFILE=/world/debug.txt")
+	assert.Contains(t, ui.Env, "WASM_MINETEST_HOST="+engineName, "the wasm client reaches the engine by hostname")
+	assert.Contains(t, ui.Env, "WASM_MINETEST_PORT=30001", "on the port it listens to")
 	for _, m := range ui.Mounts {
 		assert.NotContains(t, m.Source, "docker.sock")
 	}

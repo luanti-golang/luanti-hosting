@@ -338,8 +338,9 @@ func (r *Reconciler) uiSpec(s *agentapi.DesiredServer) *docker.ContainerSpec {
 			"INSTALL_MTUI_MOD=true",
 			"ENABLE_FEATURES=" + r.cfg.MtuiFeatures,
 			"PROVISION_GAME=" + r.cfg.ProvisionGame,
-			"COOKIE_SECURE=true", // served only over https, through the relay's traefik
-			"WASM_MINETEST_HOST=" + EngineName(s.ID), // the engine's hostname on the luanti network
+			"COOKIE_SECURE=true",                         // served only over https, through the relay's traefik
+			"WASM_MINETEST_HOST=" + EngineName(s.ID),     // the engine's hostname on the luanti network
+			"WASM_MINETEST_PORT=" + strconv.Itoa(s.Port), // the engine's udp port
 		}, r.proxyEnv()...),
 		Labels:  labels(s.ID, RoleUI),
 		Mounts:  []docker.Mount{{Source: r.worldDir(s.ID), Target: "/world"}},

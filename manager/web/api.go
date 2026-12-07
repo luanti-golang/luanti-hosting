@@ -93,6 +93,7 @@ func (a *Api) Router(static http.Handler) *mux.Router {
 	user.HandleFunc("/servers/{id}", a.GetServer).Methods(http.MethodGet)
 	user.HandleFunc("/servers/{id}", a.UpdateServer).Methods(http.MethodPost)
 	user.HandleFunc("/servers/{id}", a.DeleteServer).Methods(http.MethodDelete)
+	user.HandleFunc("/servers/{id}/mtui-login", a.MtuiLogin).Methods(http.MethodPost)
 
 	// admins
 	admin := api.PathPrefix("/admin").Subrouter()

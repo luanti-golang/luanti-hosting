@@ -44,7 +44,8 @@ Shared packages:
 A Go binary with an embedded Vue 3 SPA (`manager/public`, built by Vite) and PostgreSQL.
 
 - **User API** (`/api/...`, cookie JWT): login and registration, CRUD on the user's own servers and
-  their status, and a read-only list of selectable nodes (`GET /api/nodes`: id, name, alias, online,
+  their status, an mtui admin-login link per server (see [mtui admin login](#mtui-admin-login)),
+  and a read-only list of selectable nodes (`GET /api/nodes`: id, name, alias, online,
   free capacity). Users see no relay details.
 - **Admin API** (`/api/admin/...`, role ADMIN, checked against the database on every request so a
   demoted admin loses access right away): users, node and relay CRUD, moving a node to another
@@ -74,6 +75,27 @@ A Go binary with an embedded Vue 3 SPA (`manager/public`, built by Vite) and Pos
   are set. The callback `/oauth_callback/{provider}` finds or auto-registers the user, with suffixes
   on name clashes.
 - `ADMIN_USERS=name1,name2` promotes matching users at login (bootstrapping the first admin).
+
+### mtui admin login
+
+Each server has an admin (`server.admin`, by default the user's name), who is the in-game admin
+(`name =` in `minetest.conf`) and mtui's admin:
+
+- **Provisioning:** the agent starts mtui with `ADMIN_USER={admin}`. mtui creates that user with a
+  random password and the admin privileges on every start (an existing user keeps their password
+  and only gains missing privileges). So the auth database is never empty once mtui is reachable,
+  and mtui's onboarding, which hands admin to the first visitor of an empty server, stays closed.
+- **Login:** "Open mtui as admin" calls `POST /api/servers/{id}/mtui-login` (owner or admin, audit
+  log `server_mtui_login`). The manager signs a JWT with the server's `jwt_key`:
+  `{sub: admin, purpose: "loginadmin", iat, exp: iat + 2 min, jti}`, HS256, and returns
+  `https://{fqdn}/api/loginadmin/{admin}?token=…`. The browser opens it; mtui checks the signature,
+  `purpose`, `sub`, a lifetime of at most 5 minutes (1 minute leeway for clock skew) and that the
+  `jti` is unused, then sets its session cookie on its own domain. The `jwt_key` itself never leaves
+  the manager and the agent; a leaked link is good for one login within 2 minutes. mtui rejects
+  tokens with a `purpose` as sessions, so a login token is not a session either.
+- To log in without the manager (e.g. a password manager), the admin sets a password in mtui.
+- Needs an mtui release with `ADMIN_USER` and `?token=`; older ones ignore the variable and answer
+  the link with 401.
 
 ### Data model
 
@@ -147,7 +169,7 @@ The manager shows this command when an admin creates a node. The agent uses the 
     fresh server does not crash-loop.
   - **`mtui-{shortid}`:** `ghcr.io/luanti-golang/mtui:{ui_version}`, runs as `30000:30000` so files
     it writes stay writable for the engine, mounts the world dir, no docker socket, publishes nothing,
-    `COOKIE_SECURE=true`. It installs its companion mod (`INSTALL_MTUI_MOD=true`) and the game from
+    `COOKIE_SECURE=true`, `ADMIN_USER={admin}` (see [mtui admin login](#mtui-admin-login)). It installs its companion mod (`INSTALL_MTUI_MOD=true`) and the game from
     `PROVISION_GAME` (default minetest_game) on first start. The mod reaches mtui at
     `http://mtui-{shortid}:8080`; the agent writes that URL, the shared key (`mtui_mod_key`) and
     `secure.http_mods` into `minetest.conf`.

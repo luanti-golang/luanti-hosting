@@ -152,6 +152,7 @@ func TestFreshServerWaitsForGame(t *testing.T) {
 	assert.Contains(t, ui.Env, "COOKIE_SECURE=true")
 	assert.Contains(t, ui.Env, "API_KEY=modkey")
 	assert.Contains(t, ui.Env, "JWT_KEY=jwt")
+	assert.Contains(t, ui.Env, "ADMIN_USER=alice", "mtui provisions the admin before its onboarding is open")
 	assert.Contains(t, ui.Env, "ENABLE_FEATURES=api,modmanagement")
 	assert.Contains(t, ui.Env, "PROVISION_GAME=https://example.com/game")
 	assert.Contains(t, ui.Env, "INSTALL_MTUI_MOD=true")

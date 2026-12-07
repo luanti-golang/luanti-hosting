@@ -330,6 +330,10 @@ func (r *Reconciler) uiSpec(s *agentapi.DesiredServer) *docker.ContainerSpec {
 			"TAIL_ENGINE_LOGFILE=/world/debug.txt",
 			"JWT_KEY=" + s.JWTKey,
 			"API_KEY=" + s.MtuiModKey,
+			// mtui creates this admin (random password) on start, before its
+			// onboarding could hand the server to whoever comes first; the owner
+			// logs in through the manager's admin-login link
+			"ADMIN_USER=" + s.Admin,
 			"SERVER_NAME=" + serverName(s),
 			"INSTALL_MTUI_MOD=true",
 			"ENABLE_FEATURES=" + r.cfg.MtuiFeatures,

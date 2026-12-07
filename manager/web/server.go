@@ -127,6 +127,27 @@ func (a *Api) DeleteServer(w http.ResponseWriter, r *http.Request) {
 	a.sendView(w, s, err)
 }
 
+// MtuiLoginResponse holds a link that logs the browser into the server's mtui
+// as its admin. It is single-use and expires after core.MtuiLoginLifetime.
+type MtuiLoginResponse struct {
+	URL string `json:"url"`
+}
+
+// MtuiLogin mints an mtui admin-login link. A POST, not a redirecting GET: it
+// writes the audit log, and other sites cannot make the browser fetch it.
+func (a *Api) MtuiLogin(w http.ResponseWriter, r *http.Request) {
+	s, err := a.core.GetServerFor(mux.Vars(r)["id"], ClaimsFrom(r))
+	var u string
+	if err == nil {
+		u, err = a.core.MtuiLoginURL(s, ClaimsFrom(r).UserID)
+	}
+	if sendCoreError(w, err) {
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	SendJSON(w, &MtuiLoginResponse{URL: u})
+}
+
 // ForgetServer deletes the row without waiting for the agent (admins only).
 func (a *Api) ForgetServer(w http.ResponseWriter, r *http.Request) {
 	s, err := a.repos.ServerRepo.GetByID(mux.Vars(r)["id"])

@@ -3,9 +3,11 @@ package web_test
 import (
 	"context"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
+	"github.com/golang-jwt/jwt/v5"
 	agentclient "github.com/luanti-hosting/luanti-hosting/agent/client"
 	"github.com/luanti-hosting/luanti-hosting/agentapi"
 	"github.com/luanti-hosting/luanti-hosting/manager/core"
@@ -100,6 +102,25 @@ func TestServerLifecycleOverHTTP(t *testing.T) {
 	assert.Equal(t, 403, alice.do("GET", "/api/admin/servers", nil, nil))
 	require.Equal(t, 200, admin.do("GET", "/api/admin/servers", nil, &list))
 	assert.Len(t, list, 1)
+
+	// mtui admin login: a single-use token signed with the jwt key, never the key itself
+	login := &web.MtuiLoginResponse{}
+	assert.Equal(t, 404, bob.do("POST", "/api/servers/"+id+"/mtui-login", nil, nil))
+	require.Equal(t, 200, alice.do("POST", "/api/servers/"+id+"/mtui-login", nil, login))
+	assert.NotContains(t, login.URL, stored.JWTKey)
+	u, err := url.Parse(login.URL)
+	require.NoError(t, err)
+	assert.Equal(t, "https://world.luanti.example/api/loginadmin/alice", u.Scheme+"://"+u.Host+u.Path)
+	claims := jwt.MapClaims{}
+	_, err = jwt.ParseWithClaims(u.Query().Get("token"), claims, func(*jwt.Token) (any, error) { return []byte(stored.JWTKey), nil },
+		jwt.WithValidMethods([]string{"HS256"}), jwt.WithExpirationRequired(), jwt.WithSubject("alice"))
+	require.NoError(t, err)
+	assert.Equal(t, "loginadmin", claims["purpose"])
+	assert.NotEmpty(t, claims["jti"])
+	assert.Equal(t, core.MtuiLoginLifetime.Seconds(), claims["exp"].(float64)-claims["iat"].(float64))
+	login2 := &web.MtuiLoginResponse{}
+	require.Equal(t, 200, admin.do("POST", "/api/servers/"+id+"/mtui-login", nil, login2))
+	assert.NotEqual(t, login.URL, login2.URL, "a new token every time")
 
 	// the agent sees it and reports on it
 	ds, err := agent.DesiredState(ctx)

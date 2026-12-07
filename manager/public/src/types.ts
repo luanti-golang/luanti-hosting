@@ -151,6 +151,11 @@ export interface ServerAddress {
 	ui_url: string; // empty without a domain suffix
 }
 
+// a single-use link that logs the browser into the server's mtui as its admin
+export interface MtuiLogin {
+	url: string;
+}
+
 export interface ServerView {
 	server: Server;
 	address: ServerAddress;

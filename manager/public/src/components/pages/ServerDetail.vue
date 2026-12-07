@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
-import { get_server, update_server, delete_server, forget_server } from "../../api/server";
+import { get_server, update_server, delete_server, forget_server, mtui_login } from "../../api/server";
 import { has_role } from "../../service/login";
 import { format_time, format_ago } from "../../util/format";
 import type { ServerUpdate, ServerView } from "../../types";
@@ -29,6 +29,23 @@ async function copy_address() {
 		await navigator.clipboard.writeText(view.value.address.game_address);
 		copied.value = true;
 	}
+}
+
+// opens mtui logged in as the server's admin. The tab opens right away, while
+// the click still counts as one, so popup blockers let it through.
+async function open_mtui_admin() {
+	const win = window.open("", "_blank");
+	try {
+		const login = await mtui_login(props.id);
+		if (win && login) {
+			win.opener = null;
+			win.location.href = login.url;
+			return;
+		}
+	} catch {
+		// shown in the error toast
+	}
+	win?.close();
 }
 
 async function load() {
@@ -94,9 +111,10 @@ onUnmounted(() => clearInterval(timer));
 		<PageHeader :title="server.name" icon="fa-cubes" :subtitle="'on ' + view.node_name">
 			<ServerState :state="server.state"/>
 			<template #actions>
-				<a :href="view.address.ui_url" target="_blank" rel="noopener" class="btn btn-primary" v-if="view.address.ui_url">
-					<i class="fa fa-arrow-up-right-from-square"></i> Open mtui
-				</a>
+				<button class="btn btn-primary" @click="open_mtui_admin" v-if="view.address.ui_url && !removing"
+					:title="'Log into mtui as ' + server.admin">
+					<i class="fa fa-arrow-up-right-from-square"></i> Open mtui as admin
+				</button>
 			</template>
 		</PageHeader>
 		<div class="alert alert-warning" v-if="server.state == 'SETUP'">
@@ -160,7 +178,15 @@ onUnmounted(() => clearInterval(timer));
 									</div>
 								</td>
 							</tr>
-							<tr><th>In-game admin</th><td>{{server.admin}}</td></tr>
+							<tr>
+								<th>Admin</th>
+								<td>
+									{{server.admin}}
+									<div class="text-body-secondary small">
+										In the game and in mtui. "Open mtui as admin" logs you in; set a password in mtui to log in elsewhere.
+									</div>
+								</td>
+							</tr>
 							<tr><th>Created</th><td>{{format_time(server.created)}}</td></tr>
 						</tbody>
 					</table>

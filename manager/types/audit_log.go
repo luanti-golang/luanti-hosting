@@ -22,6 +22,7 @@ const (
 	AuditLogServerUpdated      AuditLogType = "server_updated"
 	AuditLogServerStateChanged AuditLogType = "server_state_changed"
 	AuditLogServerRemoved      AuditLogType = "server_removed"
+	AuditLogServerMtuiLogin    AuditLogType = "server_mtui_login"
 	AuditLogUpdateSettings     AuditLogType = "update_settings"
 	AuditLogNodeUpdated        AuditLogType = "node_updated"
 )

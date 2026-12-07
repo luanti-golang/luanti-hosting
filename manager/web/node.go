@@ -34,7 +34,7 @@ func sendCoreError(w http.ResponseWriter, err error) bool {
 		SendError(w, http.StatusNotFound, err)
 	case errors.Is(err, core.ErrForbidden):
 		SendError(w, http.StatusForbidden, err)
-	case errors.Is(err, core.ErrNodeHasServers), errors.Is(err, core.ErrRelayHasNodes), errors.Is(err, core.ErrNoCapacity), errors.Is(err, core.ErrServerRemoving):
+	case errors.Is(err, core.ErrNodeHasServers), errors.Is(err, core.ErrRelayHasNodes), errors.Is(err, core.ErrNoCapacity), errors.Is(err, core.ErrServerRemoving), errors.Is(err, core.ErrNoMtuiURL):
 		SendError(w, http.StatusConflict, err)
 	default:
 		SendError(w, http.StatusInternalServerError, err)

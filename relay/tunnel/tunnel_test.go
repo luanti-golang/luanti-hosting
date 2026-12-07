@@ -408,6 +408,26 @@ func get(t *testing.T, srv *tunnel.Server, node, server string) string {
 	return string(body)
 }
 
+// tryGet is get for polling while routes change: a stream that fails, as one
+// opened on a tunnel that is going away does, reads as "".
+func tryGet(t *testing.T, srv *tunnel.Server, node, server string) string {
+	st, err := srv.OpenStream(t.Context(), node, server)
+	if err != nil {
+		return ""
+	}
+	defer st.Close()
+	req, _ := http.NewRequest("GET", "http://world.example/", nil)
+	if req.Write(st) != nil {
+		return ""
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(st), req)
+	if err != nil {
+		return ""
+	}
+	body, _ := io.ReadAll(resp.Body)
+	return string(body)
+}
+
 // register sends a keepalive so the relay learns the tunnel's UDP address.
 func (a *testAgent) register() {
 	a.send(a.datagram(tunnelproto.AgentKeepalive, "", 0, ""))
@@ -437,9 +457,10 @@ func TestTunnelClaims(t *testing.T) {
 	require.NoError(t, err)
 	require.Eventually(t, func() bool { return connected(f.srv, "n1") }, 2*time.Second, 5*time.Millisecond)
 
-	// each gets its own HTTP and UDP traffic
-	assert.Equal(t, "mtui 1", get(t, f.srv, "n1", "s1"))
-	assert.Equal(t, "mtui 2", get(t, f.srv, "n1", "s2"))
+	// each gets its own HTTP and UDP traffic; the relay accepts a claim
+	// before it routes to it, so wait for both routes
+	require.Eventually(t, func() bool { return tryGet(t, f.srv, "n1", "s1") == "mtui 1" }, 2*time.Second, 5*time.Millisecond)
+	require.Eventually(t, func() bool { return tryGet(t, f.srv, "n1", "s2") == "mtui 2" }, 2*time.Second, 5*time.Millisecond)
 	a1.register()
 	a2.register()
 	assert.Equal(t, "to s1", payloadTo(t, f.srv, "n1", "s1", a1))
@@ -491,7 +512,7 @@ func TestTunnelClaimWinsOverV1(t *testing.T) {
 	// a relay-client claims s1: s1 moves to it, s2 stays on the old tunnel
 	rc, err := dial(t, f.port, cert, f.relayFP, []string{"s1"}, map[string]string{"s1": backend(t, "new 1")})
 	require.NoError(t, err)
-	require.Eventually(t, func() bool { return get(t, f.srv, "n1", "s1") == "new 1" }, 2*time.Second, 5*time.Millisecond)
+	require.Eventually(t, func() bool { return tryGet(t, f.srv, "n1", "s1") == "new 1" }, 2*time.Second, 5*time.Millisecond)
 	assert.Equal(t, "old 2", get(t, f.srv, "n1", "s2"))
 	rc.register()
 	assert.Equal(t, "to s1", payloadTo(t, f.srv, "n1", "s1", rc))
@@ -499,7 +520,7 @@ func TestTunnelClaimWinsOverV1(t *testing.T) {
 
 	// the claim's tunnel goes: s1 falls back to the old one
 	rc.close()
-	require.Eventually(t, func() bool { return get(t, f.srv, "n1", "s1") == "old 1" }, 2*time.Second, 5*time.Millisecond)
+	require.Eventually(t, func() bool { return tryGet(t, f.srv, "n1", "s1") == "old 1" }, 2*time.Second, 5*time.Millisecond)
 }
 
 func TestTunnelClaimReplacedAndClosed(t *testing.T) {
